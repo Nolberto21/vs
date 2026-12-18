@@ -26,7 +26,6 @@ LAYOUT_DIR = cfg.get("VS", "layout_dir", fallback="C:/vs_layout")
 INCLUDE_RECOMMENDED = cfg.getboolean("VS", "include_recommended", fallback=True)
 INCLUDE_OPTIONAL = cfg.getboolean("VS", "include_optional", fallback=True)
 
-
 _raw_workloads = cfg.get("VS", "workloads", fallback="")
 WORKLOADS = [w.strip() for w in _raw_workloads.split(",") if w.strip()]
 
@@ -39,5 +38,7 @@ TEMP_DIR = cfg.get("Paths", "temp_dir", fallback="C:/vs_temp")
 os.makedirs(TEMP_DIR, exist_ok=True)
 
 BOOTSTRAPPER_URLS = {
-    "community": "https://aka.ms/vs/18/stable/vs_community.exe"
+    "community": "https://aka.ms/vs/18/stable/vs_community.exe",
+    "professional": "https://aka.ms/vs/18/stable/vs_professional.exe",
+    "enterprise": "https://aka.ms/vs/18/stable/vs_enterprise.exe",
 }
