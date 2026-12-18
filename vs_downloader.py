@@ -1,7 +1,6 @@
 """vs_downloader.py — Descarga el bootstrapper y crea el layout del workload."""
+import asyncio
 import os
-import subprocess
-import time
 import requests
 
 from vs_config import (
@@ -30,10 +29,10 @@ def download_bootstrapper(progress_cb=None):
     return BOOTSTRAPPER
 
 
-def create_layout(workload, progress_cb=None):
+async def create_layout(workload, progress_cb=None, cancel_event=None):
     """
-    Ejecuta el bootstrapper en modo layout para un solo workload,
-    incluyendo componentes recomendados y opcionales (workload completo).
+    Ejecuta el bootstrapper en modo layout (async) y reporta progreso
+    basado en el tamaño del directorio de layout.
     """
     args = [
         BOOTSTRAPPER,
@@ -47,17 +46,23 @@ def create_layout(workload, progress_cb=None):
     if INCLUDE_OPTIONAL:
         args.append("--includeOptional")
 
-    proc = subprocess.Popen(
-        args,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+    proc = await asyncio.create_subprocess_exec(
+        *args,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
     )
 
-    while proc.poll() is None:
+    while proc.returncode is None:
+        if cancel_event is not None and cancel_event.is_set():
+            proc.terminate()
+            await proc.wait()
+            raise InterruptedError("Layout cancelado")
+
         if progress_cb:
             size = _dir_size(LAYOUT_DIR)
-            progress_cb("layout", size)
-        time.sleep(2)
+            await progress_cb(size)
+
+        await asyncio.sleep(3)
 
     if proc.returncode != 0:
         raise RuntimeError(f"El bootstrapper falló con código {proc.returncode}")
