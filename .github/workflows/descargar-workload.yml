@@ -19,7 +19,6 @@ jobs:
       - name: Instalar dependencias
         run: |
           pip install kurigram
-          pip install tgcrypto
           pip install requests
         shell: pwsh
         
