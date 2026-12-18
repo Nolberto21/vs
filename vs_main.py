@@ -9,17 +9,31 @@ from vs_compress import compress_with_progress
 from vs_uploader import make_client, upload_volumes, VSProgress
 
 
+def _fmt_size(b):
+    if b < 1024:
+        return f"{b} B"
+    if b < 1024 ** 2:
+        return f"{b/1024:.1f} KB"
+    if b < 1024 ** 3:
+        return f"{b/1024**2:.1f} MB"
+    return f"{b/1024**3:.2f} GB"
+
+
 async def process_workload(app, workload, index, total, progress):
     header = f"[{index}/{total}] {workload}"
 
     await progress.update(f"{header}\n⬇️ Descargando bootstrapper…")
     await asyncio.to_thread(download_bootstrapper)
 
-    await progress.update(
-        f"{header}\n📥 Creando layout completo "
-        f"(recomendados + opcionales, esto tarda)…"
-    )
-    await asyncio.to_thread(create_layout, workload)
+    await progress.update(f"{header}\n📥 Creando layout…")
+
+    async def _layout_cb(size_bytes):
+        await progress.update(
+            f"{header}\n📥 Creando layout…\n"
+            f"📦 {_fmt_size(size_bytes)} descargados"
+        )
+
+    await create_layout(workload, progress_cb=_layout_cb)
 
     await progress.update(
         f"{header}\n🗜️ Comprimiendo en volúmenes de {VOLUME_MB} MB…"
@@ -41,7 +55,6 @@ async def process_workload(app, workload, index, total, progress):
     )
     await upload_volumes(volumes, workload, progress)
 
-    # Limpieza
     shutil.rmtree("C:/vs_layout", ignore_errors=True)
     for v in volumes:
         try:
