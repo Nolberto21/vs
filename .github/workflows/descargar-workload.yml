@@ -18,12 +18,13 @@ jobs:
 
       - name: Instalar dependencias
         run: |
-          pip install kurigram
-          pip install requests
+          python -m pip install kurigram
+          python -m pip install requests
+          python -m pip show kurigram
         shell: pwsh
-        
+
       - name: Verificar Kurigram
-        run: python -c "import kurigram; print(kurigram.__version__)"
+        run: python -c "import pyrogram; print(pyrogram.__version__)"
         shell: pwsh
 
       - name: Liberar espacio en disco
