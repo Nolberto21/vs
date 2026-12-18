@@ -35,7 +35,6 @@ async def upload_volumes(volumes, workload, progress: VSProgress, cancel_event=N
 
         size = os.path.getsize(vol)
         header = f"{workload} — Parte {i}/{len(volumes)}"
-
         start = time.time()
 
         async def _cb(current, total):
