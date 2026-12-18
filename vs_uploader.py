@@ -1,7 +1,7 @@
 """vs_uploader.py — Sube los volúmenes a Telegram con Kurigram (bot_token + MTProto)."""
 import os
 import time
-from kurigram import Client
+from pyrogram import Client
 
 from vs_config import API_ID, API_HASH, BOT_TOKEN, OWNER_ID
 
