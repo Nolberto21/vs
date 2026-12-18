@@ -20,6 +20,7 @@ jobs:
         run: |
           python -m pip install kurigram
           python -m pip install requests
+          python -m pip install tgcrypto
           python -m pip show kurigram
         shell: pwsh
 
