@@ -2,6 +2,7 @@
 import asyncio
 import glob
 import os
+import time
 
 
 async def compress_with_progress(src_dir, dest_base, volume_mb,
@@ -21,6 +22,8 @@ async def compress_with_progress(src_dir, dest_base, volume_mb,
         stderr=asyncio.subprocess.DEVNULL,
     )
 
+    start = time.time()
+
     while proc.returncode is None:
         if cancel_event is not None and cancel_event.is_set():
             proc.terminate()
@@ -28,8 +31,16 @@ async def compress_with_progress(src_dir, dest_base, volume_mb,
             raise InterruptedError("Compresión cancelada")
 
         volumes = glob.glob(f"{dest_base}.7z.*")
+        size_now = sum(
+            os.path.getsize(v) for v in volumes if os.path.exists(v)
+        )
+        elapsed = time.time() - start
+
         if progress_cb:
-            await progress_cb(len(volumes), total_volumes)
+            await progress_cb(
+                len(volumes), total_volumes,
+                size_now, total_src, elapsed,
+            )
 
         await asyncio.sleep(1.5)
 
