@@ -28,13 +28,13 @@ jobs:
         run: python -c "import pyrogram; print(pyrogram.__version__)"
         shell: pwsh
 
-      - name: Liberar espacio en disco
-        run: |
-          Remove-Item -Recurse -Force "C:\Android" -ErrorAction SilentlyContinue
-          Remove-Item -Recurse -Force "C:\Program Files\dotnet" -ErrorAction SilentlyContinue
-          Remove-Item -Recurse -Force "C:\Program Files\Microsoft SDKs" -ErrorAction SilentlyContinue
-          Get-PSDrive -Name C | Select-Object Used, Free
-        shell: pwsh
+      #- name: Liberar espacio en disco
+       # run: |
+         # Remove-Item -Recurse -Force "C:\Android" -ErrorAction SilentlyContinue
+         # Remove-Item -Recurse -Force "C:\Program Files\dotnet" -ErrorAction SilentlyContinue
+         # Remove-Item -Recurse -Force "C:\Program Files\Microsoft SDKs" -ErrorAction SilentlyContinue
+         # Get-PSDrive -Name C | Select-Object Used, Free
+       # shell: pwsh
 
       - name: Ejecutar uploader
         env:
