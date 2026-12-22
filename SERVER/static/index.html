@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>VS Offline Uploader — Panel</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header>
+    <h1>⚡ VS Offline Uploader</h1>
+    <div class="header-right">
+      <span id="public-url" class="badge badge-url" title="Click para copiar">–</span>
+      <span id="status-badge" class="badge">IDLE</span>
+    </div>
+  </header>
+
+  <main>
+    <!-- ─── Estado en vivo ─── -->
+    <section class="card">
+      <h2>📊 Estado en vivo</h2>
+      <div class="state-grid">
+        <div><span class="lbl">Job</span><span id="st-job">–</span></div>
+        <div><span class="lbl">Fase</span><span id="st-phase">–</span></div>
+        <div><span class="lbl">Año</span><span id="st-year">–</span></div>
+        <div><span class="lbl">Edición</span><span id="st-edition">–</span></div>
+        <div><span class="lbl">Idioma</span><span id="st-language">–</span></div>
+        <div><span class="lbl">Workload</span><span id="st-workload">–</span></div>
+        <div><span class="lbl">Archivos</span><span id="st-files">–</span></div>
+        <div><span class="lbl">Bytes</span><span id="st-bytes">–</span></div>
+        <div><span class="lbl">Velocidad</span><span id="st-speed">–</span></div>
+        <div><span class="lbl">ETA</span><span id="st-eta">–</span></div>
+        <div class="full"><span class="lbl">Detalle</span><span id="st-detail">–</span></div>
+      </div>
+      <div class="bar"><div id="st-bar" class="bar-fill"></div></div>
+      <div id="st-error" class="error-text"></div>
+    </section>
+
+    <!-- ─── Info de builds ─── -->
+    <section class="card">
+      <h2>ℹ️ Cómo lanzar builds</h2>
+      <p class="hint">
+        Las builds se lanzan manualmente desde GitHub Actions:
+        <code>Actions → VS Offline Uploader → Run workflow</code>.
+        Selecciona año, edición, idioma, workload y flags.
+      </p>
+      <p class="hint">
+        Este panel solo muestra el estado en vivo, gestiona borrados y
+        permite ver el <code>master.json</code> actual en ToDus.
+      </p>
+    </section>
+
+    <!-- ─── Gestión remota ─── -->
+    <section class="card">
+      <h2>🗂️ Gestión remota (master.json)</h2>
+      <div class="grid">
+        <label>Año <select id="mg-year"></select></label>
+        <label>Edición <select id="mg-edition"></select></label>
+        <label>Idioma <select id="mg-language"></select></label>
+      </div>
+      <button id="btn-load-master">Cargar master.json</button>
+      <div id="master-list" class="master-list"></div>
+
+      <hr />
+      <h3>Acciones manuales</h3>
+      <div class="manual-actions">
+        <button id="btn-delete-local" class="danger">🗑️ Borrar layout local</button>
+        <span class="hint">Borra <code>C:/vs_layout</code> en el runner.</span>
+      </div>
+    </section>
+
+    <!-- ─── Consola ─── -->
+    <section class="card console-card">
+      <h2>🖥️ Consola</h2>
+      <div class="console-controls">
+        <label><input type="checkbox" class="lvl-filter" value="DEBUG" checked /> DEBUG</label>
+        <label><input type="checkbox" class="lvl-filter" value="INFO" checked /> INFO</label>
+        <label><input type="checkbox" class="lvl-filter" value="OK" checked /> OK</label>
+        <label><input type="checkbox" class="lvl-filter" value="WARN" checked /> WARN</label>
+        <label><input type="checkbox" class="lvl-filter" value="ERROR" checked /> ERROR</label>
+        <label><input type="checkbox" class="lvl-filter" value="STEP" checked /> STEP</label>
+        <button id="btn-clear-logs">Limpiar</button>
+      </div>
+      <div id="console" class="console"></div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

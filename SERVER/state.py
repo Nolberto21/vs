@@ -1,0 +1,144 @@
+"""state.py — Estado vivo del job + buffer de logs.
+
+Se comparte entre el orquestador (main.py) y el panel (panel_server.py).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass, field
+from typing import List, Optional
+
+
+@dataclass
+class LogEntry:
+    ts: float
+    level: str       # DEBUG | INFO | OK | WARN | ERROR | STEP
+    message: str
+
+
+@dataclass
+class JobState:
+    # Identificación
+    job_id: str = ""
+    status: str = "IDLE"          # IDLE | RUNNING | DONE | ERROR | CANCELLED
+    year: int = 0
+    edition: str = ""
+    language: str = ""
+    workload: str = ""
+    workload_display: str = ""
+
+    # Fase actual
+    phase: str = ""               # bootstrapper | layout | scan | hash | upload | master
+    phase_detail: str = ""
+
+    # Progreso
+    bytes_done: int = 0
+    bytes_total: int = 0
+    files_done: int = 0
+    files_total: int = 0
+    speed_bps: float = 0.0
+    eta_seconds: Optional[float] = None
+    last_progress_ts: float = 0.0
+
+    # Errores (campo renombrado para no chocar con el método log_error)
+    last_error: Optional[str] = None
+
+    # Logs
+    logs: List[LogEntry] = field(default_factory=list)
+
+    # Suscriptores SSE (asyncio.Queue)
+    _subs: List[asyncio.Queue] = field(default_factory=list, repr=False)
+    _lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+
+    # ─── Logging ───────────────────────────────────────────────────────
+
+    def log(self, level: str, message: str) -> None:
+        level = level.upper()
+        entry = LogEntry(time.time(), level, message)
+        self.logs.append(entry)
+        if len(self.logs) > 5000:
+            self.logs = self.logs[-3000:]
+        self._broadcast({"type": "log", "entry": _entry_dict(entry)})
+
+    def log_debug(self, m: str): self.log("DEBUG", m)
+    def log_info(self, m: str):  self.log("INFO", m)
+    def log_ok(self, m: str):    self.log("OK", m)
+    def log_warn(self, m: str):  self.log("WARN", m)
+    def log_error(self, m: str): self.log("ERROR", m)
+    def log_step(self, m: str):  self.log("STEP", m)
+
+    # ─── Progreso ──────────────────────────────────────────────────────
+
+    def update_progress(self, **kwargs) -> None:
+        now = time.time()
+        if "bytes_done" in kwargs and self.bytes_done != kwargs["bytes_done"]:
+            dt = now - self.last_progress_ts if self.last_progress_ts else 0
+            db = kwargs["bytes_done"] - self.bytes_done
+            if dt > 0.5:
+                self.speed_bps = db / dt
+            self.last_progress_ts = now
+        for k, v in kwargs.items():
+            setattr(self, k, v)
+        if self.speed_bps > 0 and self.bytes_total > 0:
+            remaining = max(0, self.bytes_total - self.bytes_done)
+            self.eta_seconds = remaining / self.speed_bps
+        self._broadcast({"type": "state", "state": self.snapshot()})
+
+    def reset_progress(self) -> None:
+        self.bytes_done = 0
+        self.bytes_total = 0
+        self.files_done = 0
+        self.files_total = 0
+        self.speed_bps = 0.0
+        self.eta_seconds = None
+        self.last_progress_ts = 0.0
+
+    def snapshot(self) -> dict:
+        return {
+            "job_id": self.job_id,
+            "status": self.status,
+            "year": self.year,
+            "edition": self.edition,
+            "language": self.language,
+            "workload": self.workload,
+            "workload_display": self.workload_display,
+            "phase": self.phase,
+            "phase_detail": self.phase_detail,
+            "bytes_done": self.bytes_done,
+            "bytes_total": self.bytes_total,
+            "files_done": self.files_done,
+            "files_total": self.files_total,
+            "speed_bps": self.speed_bps,
+            "eta_seconds": self.eta_seconds,
+            "error": self.last_error,
+        }
+
+    # ─── Suscriptores SSE ──────────────────────────────────────────────
+
+    def subscribe(self) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=500)
+        self._subs.append(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue) -> None:
+        try:
+            self._subs.remove(q)
+        except ValueError:
+            pass
+
+    def _broadcast(self, payload: dict) -> None:
+        for q in list(self._subs):
+            try:
+                q.put_nowait(payload)
+            except asyncio.QueueFull:
+                pass
+
+
+def _entry_dict(e: LogEntry) -> dict:
+    return {"ts": e.ts, "level": e.level, "message": e.message}
+
+
+# Instancia global compartida
+STATE = JobState()
