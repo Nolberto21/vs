@@ -179,7 +179,7 @@ def run_in_thread() -> None:
     def _serve():
         uvicorn.run(
             app,
-            host="0.0.0.0",
+            host=PANEL_HOST,
             port=PANEL_PORT,
             log_level="warning",
             access_log=False,
