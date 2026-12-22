@@ -1,0 +1,76 @@
+name: VS Offline Uploader
+
+on:
+  workflow_dispatch:
+    inputs:
+      year:
+        description: "Año (2019 / 2022 / 2026)"
+        required: true
+        default: "2026"
+      edition:
+        description: "Edición (community / professional / enterprise)"
+        required: true
+        default: "community"
+      language:
+        description: "Idioma (es-ES, en-US, …)"
+        required: true
+        default: "es-ES"
+      workload:
+        description: "Workload ID"
+        required: true
+        default: "Microsoft.VisualStudio.Workload.ManagedDesktop"
+      include_recommended:
+        description: "includeRecommended"
+        required: false
+        default: "true"
+      include_optional:
+        description: "includeOptional"
+        required: false
+        default: "false"
+      force:
+        description: "Forzar subida (ignorar hashes)"
+        required: false
+        default: "false"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 350
+    env:
+      INPUT_YEAR: ${{ inputs.year }}
+      INPUT_EDITION: ${{ inputs.edition }}
+      INPUT_LANGUAGE: ${{ inputs.language }}
+      INPUT_WORKLOAD: ${{ inputs.workload }}
+      INPUT_INCLUDE_RECOMMENDED: ${{ inputs.include_recommended }}
+      INPUT_INCLUDE_OPTIONAL: ${{ inputs.include_optional }}
+      INPUT_FORCE: ${{ inputs.force }}
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Setup Node (para npx flaregui)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r SERVER/requirements.txt
+
+      - name: Verificar flaregui accesible
+        shell: pwsh
+        run: |
+          npx -y flaregui --version
+
+      - name: Run job
+        shell: pwsh
+        working-directory: SERVER
+        run: python main.py
