@@ -25,7 +25,7 @@ from vs_downloader import download_bootstrapper, create_layout
 from uploader import scan_layout, plan_upload, upload_files
 from master_json import (
     load_master, save_master, merge_workload,
-    workload_key_prefix, base_url_for,
+    layout_prefix, base_url_for,
 )
 from tunnel import iniciar_cloudflared
 
@@ -59,69 +59,99 @@ async def run_job(year: int, edition: str, language: str, workload_id: str,
     STATE.last_error = None
 
     STATE.log_step(f"Job {STATE.job_id} iniciado")
-    STATE.log_info(f"Año={year} Edición={edition} Idioma={language}")
+    STATE.log_info(f"Ano={year} Edicion={edition} Idioma={language}")
     STATE.log_info(f"Workload={workload_id} ({workload.display_name})")
-    STATE.log_info(f"includeRecommended={include_recommended} includeOptional={include_optional} force={force}")
+    STATE.log_info(
+        f"includeRecommended={include_recommended} "
+        f"includeOptional={include_optional} force={force}"
+    )
 
     helper = ToDusHelper()
 
     try:
+        # 1. Bootstrapper
         STATE.phase = "bootstrapper"
         STATE.phase_detail = "Descargando bootstrapper"
 
         def _boot_cb(done, total):
-            STATE.update_progress(bytes_done=done, bytes_total=total, phase_detail=f"Bootstrapper {done}/{total}")
+            STATE.update_progress(
+                bytes_done=done, bytes_total=total,
+                phase_detail=f"Bootstrapper {done}/{total}",
+            )
 
         await asyncio.to_thread(download_bootstrapper, year, edition, _boot_cb)
 
+        # 2. Layout (Microsoft genera C:/vs_layout con el arbol exacto)
         STATE.phase = "layout"
         STATE.reset_progress()
         await create_layout(
             workload_id=workload_id, language=language,
-            include_recommended=include_recommended, include_optional=include_optional,
+            include_recommended=include_recommended,
+            include_optional=include_optional,
             estimated_gb=workload.estimated_gb,
         )
 
+        # 3. Escaneo + hash de TODO el layout
         STATE.phase = "scan"
         STATE.phase_detail = "Escaneando archivos locales"
-        STATE.log_info(f"Escaneando {LAYOUT_DIR} …")
+        STATE.log_info(f"Escaneando {LAYOUT_DIR} ...")
         local_files = await asyncio.to_thread(scan_layout, LAYOUT_DIR)
         total_local = sum(f.size for f in local_files)
         STATE.log_ok(f"Encontrados {len(local_files)} archivos ({total_local} bytes)")
 
+        # 4. Master existente
         STATE.phase = "master"
         STATE.phase_detail = "Leyendo master.json remoto"
         master = await asyncio.to_thread(load_master, helper, year, edition, language)
 
+        # Ya subido: por rel_path (compartido entre workloads porque el layout
+        # de Microsoft acumula archivos comunes en la raiz)
         already = {}
-        for f in master.get("workloads", {}).get(workload_id, {}).get("files", []):
-            already[f["rel_path"]] = {"sha256": f["sha256"], "size": f["size"]}
+        for wl in master.get("workloads", {}).values():
+            for f in wl.get("files", []):
+                already[f["rel_path"]] = {"sha256": f["sha256"], "size": f["size"]}
 
         pending = plan_upload(local_files, already, force=force)
         skip = len(local_files) - len(pending)
-        STATE.log_info(f"Archivos: total={len(local_files)} pendientes={len(pending)} omitidos={skip}")
+        STATE.log_info(
+            f"Archivos: total={len(local_files)} pendientes={len(pending)} omitidos={skip}"
+        )
 
+        # 5. Subida con rel_path EXACTO (sin prefijo de workload)
         STATE.phase = "upload"
         STATE.reset_progress()
         STATE.files_total = len(pending)
         STATE.bytes_total = sum(f.size for f in pending)
-        key_prefix = workload_key_prefix(year, edition, language, workload_id)
+
+        prefix = layout_prefix(year, edition, language)
 
         async def _up_cb(bytes_done, bytes_total, files_done, files_total, rel):
             STATE.update_progress(
                 bytes_done=bytes_done, bytes_total=bytes_total,
-                files_done=files_done, files_total=files_total, phase_detail=rel,
+                files_done=files_done, files_total=files_total,
+                phase_detail=rel,
             )
 
-        await upload_files(helper=helper, workload_id=workload_id, files=pending, key_prefix=key_prefix, progress_cb=_up_cb)
+        await upload_files(
+            helper=helper,
+            workload_id=workload_id,
+            files=pending,
+            key_prefix=prefix,
+            progress_cb=_up_cb,
+        )
 
+        # 6. Master final
         STATE.phase = "master"
         STATE.phase_detail = "Actualizando master.json"
         files_info = {f.rel_path: {"size": f.size, "sha256": f.sha256} for f in local_files}
+
         merge_workload(
-            master=master, workload_id=workload_id, display_name=workload.display_name,
+            master=master,
+            workload_id=workload_id,
+            display_name=workload.display_name,
             estimated_gb=workload.estimated_gb,
-            include_recommended=include_recommended, include_optional=include_optional,
+            include_recommended=include_recommended,
+            include_optional=include_optional,
             files_info=files_info,
         )
         ok = await asyncio.to_thread(save_master, helper, year, edition, language, master)
@@ -131,7 +161,10 @@ async def run_job(year: int, edition: str, language: str, workload_id: str,
         STATE.status = "DONE"
         STATE.phase = "done"
         STATE.phase_detail = f"Workload {workload_id} completado"
-        STATE.log_ok(f"✅ Completado. master.json en {base_url_for(helper, year, edition, language)}")
+        STATE.log_ok(
+            f"Completado. master.json en "
+            f"{base_url_for(helper, year, edition, language)}"
+        )
 
     except InterruptedError as e:
         STATE.status = "CANCELLED"
@@ -139,7 +172,7 @@ async def run_job(year: int, edition: str, language: str, workload_id: str,
     except Exception as e:
         STATE.status = "ERROR"
         STATE.last_error = str(e)
-        STATE.log_error(f"❌ Error: {e}")
+        STATE.log_error(f"Error: {e}")
         log.exception("Error en job")
 
 
@@ -175,12 +208,13 @@ def esperar_servidor(server_process, timeout: int = 60) -> None:
 def main() -> None:
     print(f"[VS] Iniciando servidor web en puerto {PORT}...", flush=True)
     server_process = subprocess.Popen(
-        [sys.executable, "-u", "-m", "uvicorn", "panel_server:app", "--host", "0.0.0.0", "--port", str(PORT)],
+        [sys.executable, "-u", "-m", "uvicorn", "panel_server:app",
+         "--host", "0.0.0.0", "--port", str(PORT)],
         cwd=str(_HERE),
     )
     esperar_servidor(server_process)
 
-    _post_log("STEP", "Levantando túnel cloudflared…")
+    _post_log("STEP", "Levantando tunel cloudflared...")
     proc_cf, url_cf = iniciar_cloudflared(PORT)
 
     urls = {"cloudflared": url_cf}
@@ -199,6 +233,7 @@ def main() -> None:
                 break
     except KeyboardInterrupt:
         print("[VS] Saliendo...", flush=True)
+
 
 if __name__ == "__main__":
     main()

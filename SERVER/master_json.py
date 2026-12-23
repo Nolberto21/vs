@@ -2,6 +2,17 @@
 
 Esquema: uno por (year, edition, language).
 Ruta: nc/vs/{year}/{edition}/{language}/master.json
+
+Estructura en ToDus (preserva el layout de Microsoft):
+  nc/vs/{year}/{edition}/{language}/
+      master.json
+      vs_community.exe
+      catalog.json
+      packages/...
+      ... (exactamente lo que creó --layout)
+
+Cada archivo del layout se referencia por su `rel_path` relativo a la raíz
+del layout. No se añade ninguna carpeta extra.
 """
 
 from __future__ import annotations
@@ -21,17 +32,16 @@ def master_key(year: int, edition: str, language: str) -> str:
     return f"{TODUS_PREFIX}/{year}/{edition.lower()}/{language}/master.json"
 
 
-def workload_key_prefix(year: int, edition: str, language: str, workload_id: str) -> str:
-    return f"{TODUS_PREFIX}/{year}/{edition.lower()}/{language}/{workload_id}"
+def layout_prefix(year: int, edition: str, language: str) -> str:
+    """Prefijo base del layout de Microsoft en ToDus."""
+    return f"{TODUS_PREFIX}/{year}/{edition.lower()}/{language}"
 
 
 def base_url_for(helper: ToDusHelper, year: int, edition: str, language: str) -> str:
-    key = f"{TODUS_PREFIX}/{year}/{edition.lower()}/{language}"
-    return helper.public_url(key) + "/"
+    return helper.public_url(layout_prefix(year, edition, language)) + "/"
 
 
 def load_master(helper: ToDusHelper, year: int, edition: str, language: str) -> dict:
-    """Lee master.json. Si no existe, devuelve uno vacío."""
     key = master_key(year, edition, language)
     data = helper.get_bytes(key)
     if not data:
@@ -58,13 +68,7 @@ def load_master(helper: ToDusHelper, year: int, edition: str, language: str) -> 
         }
 
 
-def save_master(
-    helper: ToDusHelper,
-    year: int,
-    edition: str,
-    language: str,
-    master: dict,
-) -> bool:
+def save_master(helper: ToDusHelper, year: int, edition: str, language: str, master: dict) -> bool:
     master["schema_version"] = SCHEMA_VERSION
     master["updated_at"] = _now()
     key = master_key(year, edition, language)
@@ -80,10 +84,13 @@ def merge_workload(
     estimated_gb: float,
     include_recommended: bool,
     include_optional: bool,
-    files_info: Dict[str, dict],  # rel_path -> {size, sha256}
-    bootstrapper: Optional[dict] = None,
+    files_info: Dict[str, dict],     # rel_path (relativo a layout) -> {size, sha256}
 ) -> None:
-    """Fusiona/actualiza el workload en el master."""
+    """Registra/actualiza un workload en master.
+
+    files_info contiene TODOS los archivos vistos en el layout tras --add <workload>.
+    Se acumulan en la entrada del workload (por rel_path) sin duplicar si coinciden.
+    """
     existing = master.get("workloads", {}).get(workload_id, {})
     existing_files = {f["rel_path"]: f for f in existing.get("files", [])}
 
@@ -97,7 +104,7 @@ def merge_workload(
     files_list = sorted(existing_files.values(), key=lambda x: x["rel_path"])
     total_size = sum(f["size"] for f in files_list)
 
-    entry = {
+    master.setdefault("workloads", {})[workload_id] = {
         "display_name": display_name,
         "estimated_gb": estimated_gb,
         "include_recommended": include_recommended,
@@ -107,10 +114,6 @@ def merge_workload(
         "files": files_list,
         "uploaded_at": _now(),
     }
-    if bootstrapper is not None:
-        entry["bootstrapper"] = bootstrapper
-
-    master.setdefault("workloads", {})[workload_id] = entry
 
 
 def _now() -> str:

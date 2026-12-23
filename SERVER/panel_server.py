@@ -20,7 +20,7 @@ from config import LAYOUT_DIR
 from state import STATE
 from workloads import WORKLOADS, LANGUAGES, EDITIONS, YEARS, WORKLOAD_BY_ID
 from todus_helper import ToDusHelper
-from master_json import load_master, save_master, workload_key_prefix
+from master_json import load_master, save_master, layout_prefix
 
 log = logging.getLogger(__name__)
 
@@ -140,24 +140,39 @@ async def api_start(req: Request):
 
 @app.post("/api/delete-remote")
 async def api_delete_remote(req: Request):
+    """Borra de ToDus solo los archivos que aportó este workload.
+
+    No borra todo el prefijo (nc/vs/{year}/{edition}/{language}/) porque
+    ahi tambien viven archivos compartidos por otros workloads (catalog,
+    paquetes base, etc.).
+    """
     body = await req.json()
     year = int(body["year"])
     edition = body["edition"].lower()
     language = body["language"]
     workload = body["workload"]
+
     helper = ToDusHelper()
-    prefix = workload_key_prefix(year, edition, language, workload)
 
     def _do():
-        n = helper.delete_prefix(prefix)
         master = load_master(helper, year, edition, language)
-        if workload in master.get("workloads", {}):
-            del master["workloads"][workload]
-            save_master(helper, year, edition, language, master)
-        return n
+        wl = master.get("workloads", {}).get(workload)
+        if not wl:
+            return 0
+
+        prefix = layout_prefix(year, edition, language)
+        deleted = 0
+        for f in wl.get("files", []):
+            key = f"{prefix}/{f['rel_path']}"
+            if helper.delete(key):
+                deleted += 1
+
+        del master["workloads"][workload]
+        save_master(helper, year, edition, language, master)
+        return deleted
 
     deleted = await asyncio.to_thread(_do)
-    STATE.log_info(f"🗑️ Borrado remoto: {workload} → {deleted} archivos")
+    STATE.log_info(f"Borrado remoto: {workload} -> {deleted} archivos")
     return JSONResponse({"ok": True, "deleted_files": deleted})
 
 
@@ -170,5 +185,5 @@ async def api_delete_local(req: Request):
         return False
 
     ok = await asyncio.to_thread(_do)
-    STATE.log_info(f"🗑️ Borrado local: {LAYOUT_DIR} → {ok}")
+    STATE.log_info(f"Borrado local: {LAYOUT_DIR} -> {ok}")
     return JSONResponse({"ok": True, "deleted": ok})
