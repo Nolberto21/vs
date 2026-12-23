@@ -2,12 +2,9 @@
 
 Flujo:
   1. Arranca el panel (FastAPI) en thread + flaregui tunnel.
-  2. Descarga bootstrapper.
-  3. Crea layout del workload.
-  4. Escanea + hashea archivos.
-  5. Sube faltantes a ToDus.
-  6. Actualiza master.json.
-  7. (No borra nada automáticamente.)
+  2. Espera a que el usuario pulse "Iniciar" en el HTML → POST /api/start.
+  3. run_job() se ejecuta con los parámetros recibidos del HTML.
+  4. (No borra nada automáticamente.)
 """
 
 from __future__ import annotations
@@ -16,22 +13,15 @@ import os
 import sys
 from pathlib import Path
 
-# ─── Asegurar que SERVER/ esté en sys.path ────────────────────────────────
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 import asyncio
-import threading
 import uuid
 import logging
 
-from config import (
-    DEFAULT_YEAR, DEFAULT_EDITION, DEFAULT_LANGUAGE,
-    DEFAULT_WORKLOAD, DEFAULT_INCLUDE_RECOMMENDED,
-    DEFAULT_INCLUDE_OPTIONAL, DEFAULT_FORCE,
-    LAYOUT_DIR,
-)
+from config import LAYOUT_DIR
 from workloads import WORKLOAD_BY_ID
 from state import STATE
 from todus_helper import ToDusHelper
@@ -50,23 +40,16 @@ logging.basicConfig(
 log = logging.getLogger("main")
 
 
-def _get_input(name: str, default: str) -> str:
-    """Lee input de GitHub Action (env vars INPUT_*)."""
-    return os.environ.get(f"INPUT_{name.upper()}", default)
-
-
-async def run_job() -> None:
-    # ─── Inputs ────────────────────────────────────────────────────────
-    year = int(_get_input("year", str(DEFAULT_YEAR)))
-    edition = _get_input("edition", DEFAULT_EDITION).lower()
-    language = _get_input("language", DEFAULT_LANGUAGE)
-    workload_id = _get_input("workload", DEFAULT_WORKLOAD)
-    include_recommended = _get_input("include_recommended",
-                                     str(DEFAULT_INCLUDE_RECOMMENDED)).lower() == "true"
-    include_optional = _get_input("include_optional",
-                                  str(DEFAULT_INCLUDE_OPTIONAL)).lower() == "true"
-    force = _get_input("force", str(DEFAULT_FORCE)).lower() == "true"
-
+async def run_job(
+    year: int,
+    edition: str,
+    language: str,
+    workload_id: str,
+    include_recommended: bool,
+    include_optional: bool,
+    force: bool,
+) -> None:
+    """Ejecuta el pipeline completo con los parámetros dados."""
     workload = WORKLOAD_BY_ID.get(workload_id)
     if not workload:
         STATE.log_error(f"Workload desconocido: {workload_id}")
@@ -74,7 +57,6 @@ async def run_job() -> None:
         STATE.last_error = f"Workload desconocido: {workload_id}"
         return
 
-    # ─── Estado inicial ────────────────────────────────────────────────
     STATE.job_id = f"job_{uuid.uuid4().hex[:8]}"
     STATE.status = "RUNNING"
     STATE.year = year
@@ -82,6 +64,9 @@ async def run_job() -> None:
     STATE.language = language
     STATE.workload = workload_id
     STATE.workload_display = workload.display_name
+    STATE.include_recommended = include_recommended
+    STATE.include_optional = include_optional
+    STATE.force = force
     STATE.reset_progress()
     STATE.last_error = None
 
@@ -153,9 +138,12 @@ async def run_job() -> None:
 
         key_prefix = workload_key_prefix(year, edition, language, workload_id)
 
-        async def _up_cb(done, total, rel):
+        async def _up_cb(bytes_done, bytes_total, files_done, files_total, rel):
             STATE.update_progress(
-                files_done=done,
+                bytes_done=bytes_done,
+                bytes_total=bytes_total,
+                files_done=files_done,
+                files_total=files_total,
                 phase_detail=rel,
             )
 
@@ -167,16 +155,12 @@ async def run_job() -> None:
             progress_cb=_up_cb,
         )
 
-        # ─── 7. Actualizar master con TODOS los archivos ───────────────
+        # ─── 7. Master final ───────────────────────────────────────────
         STATE.phase = "master"
         STATE.phase_detail = "Actualizando master.json"
         files_info = {}
         for f in local_files:
             files_info[f.rel_path] = {"size": f.size, "sha256": f.sha256}
-
-        bootstrapper_info = None
-        if os.path.isfile(os.path.join(LAYOUT_DIR, "vs_community.exe")):
-            pass  # el bootstrapper se sube como un archivo más del layout si está
 
         merge_workload(
             master=master,
@@ -186,7 +170,6 @@ async def run_job() -> None:
             include_recommended=include_recommended,
             include_optional=include_optional,
             files_info=files_info,
-            bootstrapper=bootstrapper_info,
         )
 
         ok = await asyncio.to_thread(
@@ -211,32 +194,17 @@ async def run_job() -> None:
         log.exception("Error en job")
 
 
-def _start_panel() -> None:
-    """Arranca el panel FastAPI en un thread separado."""
-    try:
-        panel_server.run_in_thread()
-    except Exception as e:
-        log.exception(f"Panel no pudo arrancar: {e}")
-
-
 def main() -> None:
-    # Arrancar panel antes del job (así se ve desde el inicio)
-    _start_panel()
-    # Dar margen al panel/túnel para arrancar
-    import time
-    time.sleep(2)
+    # Solo arranca el panel. El job se dispara desde el HTML → /api/start
+    panel_server.run_in_thread()
 
-    asyncio.run(run_job())
-
-    # Mantener el panel vivo un rato al terminar
-    # (el job de GitHub Action finalizará cuando el proceso salga)
-    if os.environ.get("KEEP_ALIVE", "0") == "1":
-        log.info("KEEP_ALIVE activo. Ctrl+C para salir.")
-        try:
-            while True:
-                time.sleep(60)
-        except KeyboardInterrupt:
-            pass
+    log.info("Panel iniciado. Esperando a que el usuario lance un job desde el HTML…")
+    try:
+        while True:
+            import time
+            time.sleep(60)
+    except KeyboardInterrupt:
+        log.info("Saliendo…")
 
 
 if __name__ == "__main__":

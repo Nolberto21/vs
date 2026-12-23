@@ -15,7 +15,6 @@ from state import STATE
 
 
 def download_bootstrapper(year: int, edition: str, progress_cb=None) -> str:
-    """Descarga el bootstrapper de VS al path configurado."""
     url = bootstrapper_url(year, edition)
     STATE.log_info(f"Descargando bootstrapper: {url}")
 
@@ -44,7 +43,6 @@ async def create_layout(
     cancel_event: Optional[asyncio.Event] = None,
     estimated_gb: float = 10.0,
 ) -> str:
-    """Ejecuta el bootstrapper en modo layout para un workload."""
     os.makedirs(LAYOUT_DIR, exist_ok=True)
 
     args = [
@@ -92,6 +90,7 @@ async def create_layout(
         now = time.time()
         if now - last_emit >= 2.0:
             size_now = _dir_size(LAYOUT_DIR)
+            elapsed = now - start
             STATE.update_progress(
                 phase="layout",
                 phase_detail=f"Descargando layout de {workload_id}",

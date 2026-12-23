@@ -1,7 +1,4 @@
-"""state.py — Estado vivo del job + buffer de logs.
-
-Se comparte entre el orquestador (main.py) y el panel (panel_server.py).
-"""
+"""state.py — Estado vivo del job + buffer de logs + control de ejecución."""
 
 from __future__ import annotations
 
@@ -29,6 +26,11 @@ class JobState:
     workload: str = ""
     workload_display: str = ""
 
+    # Configuración del job actual
+    include_recommended: bool = True
+    include_optional: bool = False
+    force: bool = False
+
     # Fase actual
     phase: str = ""               # bootstrapper | layout | scan | hash | upload | master
     phase_detail: str = ""
@@ -42,15 +44,17 @@ class JobState:
     eta_seconds: Optional[float] = None
     last_progress_ts: float = 0.0
 
-    # Errores (campo renombrado para no chocar con el método log_error)
+    # Errores
     last_error: Optional[str] = None
 
     # Logs
     logs: List[LogEntry] = field(default_factory=list)
 
-    # Suscriptores SSE (asyncio.Queue)
+    # Suscriptores SSE
     _subs: List[asyncio.Queue] = field(default_factory=list, repr=False)
-    _lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+
+    # Job en ejecución (para cancelar)
+    _job_task: Optional[asyncio.Task] = field(default=None, repr=False)
 
     # ─── Logging ───────────────────────────────────────────────────────
 
@@ -96,6 +100,9 @@ class JobState:
         self.last_progress_ts = 0.0
 
     def snapshot(self) -> dict:
+        pct = 0.0
+        if self.bytes_total > 0:
+            pct = min(100.0, self.bytes_done * 100.0 / self.bytes_total)
         return {
             "job_id": self.job_id,
             "status": self.status,
@@ -104,6 +111,9 @@ class JobState:
             "language": self.language,
             "workload": self.workload,
             "workload_display": self.workload_display,
+            "include_recommended": self.include_recommended,
+            "include_optional": self.include_optional,
+            "force": self.force,
             "phase": self.phase,
             "phase_detail": self.phase_detail,
             "bytes_done": self.bytes_done,
@@ -112,6 +122,7 @@ class JobState:
             "files_total": self.files_total,
             "speed_bps": self.speed_bps,
             "eta_seconds": self.eta_seconds,
+            "percent": pct,
             "error": self.last_error,
         }
 

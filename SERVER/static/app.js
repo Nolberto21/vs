@@ -32,9 +32,26 @@ let CATALOG = null;
 async function loadCatalog() {
   const res = await fetch("/api/workloads");
   CATALOG = await res.json();
+
+  fillSelect("#sel-year", CATALOG.years.map(y => ({ v: y.year, t: y.year })));
   fillSelect("#mg-year", CATALOG.years.map(y => ({ v: y.year, t: y.year })));
+
+  fillSelect("#sel-edition", CATALOG.editions.map(e => ({ v: e.id, t: e.label })));
   fillSelect("#mg-edition", CATALOG.editions.map(e => ({ v: e.id, t: e.label })));
+
+  fillSelect("#sel-language", CATALOG.languages.map(l => ({ v: l.code, t: l.label })));
   fillSelect("#mg-language", CATALOG.languages.map(l => ({ v: l.code, t: l.label })));
+
+  fillSelect("#sel-workload", CATALOG.workloads.map(w => ({
+    v: w.id, t: `${w.display_name}  ·  ${w.estimated_gb} GB`,
+  })));
+
+  // Defaults
+  $("#sel-year").value = "2026";
+  $("#sel-edition").value = "community";
+  $("#sel-language").value = "es-ES";
+  $("#sel-workload").value = "Microsoft.VisualStudio.Workload.ManagedDesktop";
+
   $("#mg-year").value = "2026";
   $("#mg-edition").value = "community";
   $("#mg-language").value = "es-ES";
@@ -100,10 +117,16 @@ function updateState(s, publicUrl) {
   $("#st-eta").textContent = fmtEta(s.eta_seconds);
   $("#st-detail").textContent = s.phase_detail || "–";
 
-  const pct = s.bytes_total > 0
-    ? Math.min(100, (s.bytes_done / s.bytes_total) * 100) : 0;
+  const pct = s.percent != null
+    ? s.percent
+    : (s.bytes_total > 0 ? Math.min(100, (s.bytes_done / s.bytes_total) * 100) : 0);
   $("#st-bar").style.width = `${pct.toFixed(1)}%`;
+  $("#st-percent").textContent = `${pct.toFixed(1)}%`;
   $("#st-error").textContent = s.error || "";
+
+  // Bloquear botón si job en curso
+  const btn = $("#btn-start");
+  if (btn) btn.disabled = (s.status === "RUNNING");
 }
 
 // ─── Consola ──────────────────────────────────────────────────────────────
@@ -145,6 +168,33 @@ $$(".lvl-filter").forEach(cb => cb.addEventListener("change", rerenderLogs));
 $("#btn-clear-logs").addEventListener("click", () => {
   logBuffer.length = 0;
   $("#console").innerHTML = "";
+});
+
+// ─── Iniciar job ──────────────────────────────────────────────────────────
+$("#btn-start").addEventListener("click", async () => {
+  const body = {
+    year: parseInt($("#sel-year").value, 10),
+    edition: $("#sel-edition").value,
+    language: $("#sel-language").value,
+    workload: $("#sel-workload").value,
+    include_recommended: $("#chk-rec").checked,
+    include_optional: $("#chk-opt").checked,
+    force: $("#chk-force").checked,
+  };
+
+  $("#start-result").textContent = "⏳ Enviando…";
+  try {
+    const res = await fetch("/api/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || res.statusText);
+    $("#start-result").textContent = "✅ Job lanzado. Sigue el progreso arriba.";
+  } catch (err) {
+    $("#start-result").textContent = `❌ ${err.message}`;
+  }
 });
 
 // ─── Master.json ──────────────────────────────────────────────────────────

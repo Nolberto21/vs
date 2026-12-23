@@ -1,13 +1,7 @@
 """panel_server.py — FastAPI + SSE para el panel de control.
 
-Se arranca en un thread desde main.py. Expone:
-  - GET  /                    → panel HTML
-  - GET  /api/state           → snapshot JSON
-  - GET  /api/events          → SSE (state + logs)
-  - GET  /api/workloads       → catálogo fijo
-  - GET  /api/master          → master.json actual (proxy a ToDus)
-  - POST /api/delete-remote   → borrar workload remoto
-  - POST /api/delete-local    → borrar layout local (manual)
+Se arranca en un thread desde main.py. El job NO arranca automáticamente:
+se dispara cuando el usuario pulsa "Iniciar" en el HTML → POST /api/start.
 """
 
 from __future__ import annotations
@@ -30,11 +24,9 @@ from fastapi.staticfiles import StaticFiles
 
 from config import PANEL_HOST, PANEL_PORT, LAYOUT_DIR
 from state import STATE
-from workloads import WORKLOADS, LANGUAGES, EDITIONS, YEARS
+from workloads import WORKLOADS, LANGUAGES, EDITIONS, YEARS, WORKLOAD_BY_ID
 from todus_helper import ToDusHelper
-from master_json import (
-    load_master, save_master, workload_key_prefix,
-)
+from master_json import load_master, save_master, workload_key_prefix
 from tunnel import iniciar_flaregui
 
 log = logging.getLogger(__name__)
@@ -46,6 +38,9 @@ app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
 _flaregui_proc = None
 _public_url: Optional[str] = None
+
+# Referencia al job en ejecución (para poder cancelar)
+_job_runner = None
 
 
 # ─── Rutas ────────────────────────────────────────────────────────────────
@@ -119,6 +114,49 @@ async def api_master(year: int, edition: str, language: str):
     return JSONResponse(data)
 
 
+@app.post("/api/start")
+async def api_start(req: Request):
+    """Dispara el pipeline (descarga + hash + subida) con los parámetros del HTML."""
+    global _job_runner
+
+    if STATE.status == "RUNNING":
+        raise HTTPException(409, "Ya hay un job en ejecución")
+
+    body = await req.json()
+
+    year = int(body.get("year", 2026))
+    edition = str(body.get("edition", "community")).lower()
+    language = str(body.get("language", "es-ES"))
+    workload_id = str(body.get("workload", ""))
+    include_recommended = bool(body.get("include_recommended", True))
+    include_optional = bool(body.get("include_optional", False))
+    force = bool(body.get("force", False))
+
+    workload = WORKLOAD_BY_ID.get(workload_id)
+    if not workload:
+        raise HTTPException(400, f"Workload desconocido: {workload_id}")
+
+    # Import diferido para no cargar main.py en import-time del panel
+    from main import run_job
+
+    _job_runner = threading.Thread(
+        target=lambda: asyncio.run(run_job(
+            year=year,
+            edition=edition,
+            language=language,
+            workload_id=workload_id,
+            include_recommended=include_recommended,
+            include_optional=include_optional,
+            force=force,
+        )),
+        daemon=True,
+        name="vs_job",
+    )
+    _job_runner.start()
+
+    return JSONResponse({"ok": True, "message": "Job lanzado"})
+
+
 @app.post("/api/delete-remote")
 async def api_delete_remote(req: Request):
     body = await req.json()
@@ -163,7 +201,7 @@ def _esperar_panel(timeout: int = 30) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            r = requests.get(f"http://{PANEL_HOST}:{PANEL_PORT}/api/state", timeout=2)
+            r = requests.get(f"http://127.0.0.1:{PANEL_PORT}/api/state", timeout=2)
             if r.ok:
                 return True
         except Exception:

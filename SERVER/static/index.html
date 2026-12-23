@@ -16,6 +16,29 @@
   </header>
 
   <main>
+    <!-- ─── Nueva build (control manual) ─── -->
+    <section class="card">
+      <h2>🚀 Nueva build</h2>
+      <div class="grid">
+        <label>Año <select id="sel-year"></select></label>
+        <label>Edición <select id="sel-edition"></select></label>
+        <label>Idioma <select id="sel-language"></select></label>
+      </div>
+
+      <label class="full">Workload
+        <select id="sel-workload"></select>
+      </label>
+
+      <div class="checks">
+        <label><input type="checkbox" id="chk-rec" checked /> includeRecommended</label>
+        <label><input type="checkbox" id="chk-opt" /> includeOptional</label>
+        <label><input type="checkbox" id="chk-force" /> force (ignorar hashes)</label>
+      </div>
+
+      <button id="btn-start">▶️ Iniciar descarga y subida</button>
+      <div id="start-result" class="hint"></div>
+    </section>
+
     <!-- ─── Estado en vivo ─── -->
     <section class="card">
       <h2>📊 Estado en vivo</h2>
@@ -33,21 +56,8 @@
         <div class="full"><span class="lbl">Detalle</span><span id="st-detail">–</span></div>
       </div>
       <div class="bar"><div id="st-bar" class="bar-fill"></div></div>
+      <div id="st-percent" class="hint">0%</div>
       <div id="st-error" class="error-text"></div>
-    </section>
-
-    <!-- ─── Info de builds ─── -->
-    <section class="card">
-      <h2>ℹ️ Cómo lanzar builds</h2>
-      <p class="hint">
-        Las builds se lanzan manualmente desde GitHub Actions:
-        <code>Actions → VS Offline Uploader → Run workflow</code>.
-        Selecciona año, edición, idioma, workload y flags.
-      </p>
-      <p class="hint">
-        Este panel solo muestra el estado en vivo, gestiona borrados y
-        permite ver el <code>master.json</code> actual en ToDus.
-      </p>
     </section>
 
     <!-- ─── Gestión remota ─── -->
