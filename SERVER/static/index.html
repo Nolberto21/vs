@@ -10,14 +10,13 @@
   <header>
     <h1>⚡ VS Offline Uploader</h1>
     <div class="header-right">
-      <a id="public-url-cf" class="badge badge-url" href="#" target="_blank" title="Cloudflared (IPv4 127.0.0.1)">CF: –</a>
-      <a id="public-url-fg" class="badge badge-url" href="#" target="_blank" title="FlareGUI">FG: –</a>
+      <a id="public-url-cf" class="badge badge-url" href="#" target="_blank">CF: –</a>
+      <a id="public-url-fg" class="badge badge-url" href="#" target="_blank">FG: –</a>
       <span id="status-badge" class="badge">IDLE</span>
     </div>
   </header>
 
   <main>
-    <!-- ─── Nueva build (control manual) ─── -->
     <section class="card">
       <h2>🚀 Nueva build</h2>
       <div class="grid">
@@ -25,22 +24,16 @@
         <label>Edición <select id="sel-edition"></select></label>
         <label>Idioma <select id="sel-language"></select></label>
       </div>
-
-      <label class="full">Workload
-        <select id="sel-workload"></select>
-      </label>
-
+      <label class="full">Workload <select id="sel-workload"></select></label>
       <div class="checks">
         <label><input type="checkbox" id="chk-rec" checked /> includeRecommended</label>
         <label><input type="checkbox" id="chk-opt" /> includeOptional</label>
         <label><input type="checkbox" id="chk-force" /> force (ignorar hashes)</label>
       </div>
-
       <button id="btn-start">▶️ Iniciar descarga y subida</button>
       <div id="start-result" class="hint"></div>
     </section>
 
-    <!-- ─── Estado en vivo ─── -->
     <section class="card">
       <h2>📊 Estado en vivo</h2>
       <div class="state-grid">
@@ -61,7 +54,6 @@
       <div id="st-error" class="error-text"></div>
     </section>
 
-    <!-- ─── Gestión remota ─── -->
     <section class="card">
       <h2>🗂️ Gestión remota (master.json)</h2>
       <div class="grid">
@@ -71,16 +63,12 @@
       </div>
       <button id="btn-load-master">Cargar master.json</button>
       <div id="master-list" class="master-list"></div>
-
       <hr />
-      <h3>Acciones manuales</h3>
       <div class="manual-actions">
         <button id="btn-delete-local" class="danger">🗑️ Borrar layout local</button>
-        <span class="hint">Borra <code>C:/vs_layout</code> en el runner.</span>
       </div>
     </section>
 
-    <!-- ─── Consola ─── -->
     <section class="card console-card">
       <h2>🖥️ Consola</h2>
       <div class="console-controls">
@@ -95,7 +83,6 @@
       <div id="console" class="console"></div>
     </section>
   </main>
-
   <script src="/static/app.js"></script>
 </body>
 </html>

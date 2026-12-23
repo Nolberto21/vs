@@ -42,7 +42,6 @@ class JobState:
 
     last_error: Optional[str] = None
     logs: List[LogEntry] = field(default_factory=list)
-
     public_urls: Dict[str, Optional[str]] = field(
         default_factory=lambda: {"cloudflared": None, "flaregui": None}
     )
@@ -54,15 +53,12 @@ class JobState:
         self._loop = loop
 
     def set_public_urls(self, urls: Dict[str, Optional[str]]) -> None:
-        self.public_urls = dict(urls)
+        self.public_urls.update(urls)
         self._broadcast({
             "type": "state",
             "state": self.snapshot(),
             "public_urls": self.public_urls,
-            "public_url": self.public_urls.get("cloudflared") or self.public_urls.get("flaregui"),
         })
-
-    # ─── Logging ───────────────────────────────────────────────────────
 
     def log(self, level: str, message: str) -> None:
         level = level.upper()
@@ -70,7 +66,7 @@ class JobState:
         self.logs.append(entry)
         if len(self.logs) > 5000:
             self.logs = self.logs[-3000:]
-        self._broadcast({"type": "log", "entry": _entry_dict(entry)})
+        self._broadcast({"type": "log", "entry": {"ts": entry.ts, "level": entry.level, "message": entry.message}})
 
     def log_debug(self, m: str): self.log("DEBUG", m)
     def log_info(self, m: str):  self.log("INFO", m)
@@ -78,8 +74,6 @@ class JobState:
     def log_warn(self, m: str):  self.log("WARN", m)
     def log_error(self, m: str): self.log("ERROR", m)
     def log_step(self, m: str):  self.log("STEP", m)
-
-    # ─── Progreso ──────────────────────────────────────────────────────
 
     def update_progress(self, **kwargs) -> None:
         now = time.time()
@@ -98,7 +92,6 @@ class JobState:
             "type": "state",
             "state": self.snapshot(),
             "public_urls": self.public_urls,
-            "public_url": self.public_urls.get("cloudflared") or self.public_urls.get("flaregui"),
         })
 
     def reset_progress(self) -> None:
@@ -122,9 +115,6 @@ class JobState:
             "language": self.language,
             "workload": self.workload,
             "workload_display": self.workload_display,
-            "include_recommended": self.include_recommended,
-            "include_optional": self.include_optional,
-            "force": self.force,
             "phase": self.phase,
             "phase_detail": self.phase_detail,
             "bytes_done": self.bytes_done,
@@ -137,8 +127,6 @@ class JobState:
             "error": self.last_error,
             "public_urls": self.public_urls,
         }
-
-    # ─── Suscriptores SSE ──────────────────────────────────────────────
 
     def subscribe(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=500)
@@ -167,10 +155,6 @@ class JobState:
         else:
             for q in list(self._subs):
                 _put(q)
-
-
-def _entry_dict(e: LogEntry) -> dict:
-    return {"ts": e.ts, "level": e.level, "message": e.message}
 
 
 STATE = JobState()
