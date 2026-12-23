@@ -199,12 +199,6 @@ def main() -> None:
                 break
     except KeyboardInterrupt:
         print("[VS] Saliendo...", flush=True)
-	
-	print("\n============================================================", flush=True)
-    print("  PANEL URL (copia esta linea):", flush=True)
-    print(f"  {url_cf or '(no disponible)'}", flush=True)
-    print("============================================================\n", flush=True)
-
 
 if __name__ == "__main__":
     main()
