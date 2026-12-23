@@ -22,7 +22,7 @@ from workloads import WORKLOAD_BY_ID
 from state import STATE
 from todus_helper import ToDusHelper
 from vs_downloader import download_bootstrapper, create_layout
-from uploader import scan_layout, plan_upload, upload_files
+from uploader import scan_layout, plan_upload, upload_files, short_rel_for
 from master_json import (
     load_master, save_master, merge_workload,
     layout_prefix, base_url_for,
@@ -81,7 +81,7 @@ async def run_job(year: int, edition: str, language: str, workload_id: str,
 
         await asyncio.to_thread(download_bootstrapper, year, edition, _boot_cb)
 
-        # 2. Layout (Microsoft genera C:/vs_layout con el arbol exacto)
+        # 2. Layout de Microsoft en C:/vs_layout
         STATE.phase = "layout"
         STATE.reset_progress()
         await create_layout(
@@ -91,7 +91,7 @@ async def run_job(year: int, edition: str, language: str, workload_id: str,
             estimated_gb=workload.estimated_gb,
         )
 
-        # 3. Escaneo + hash de TODO el layout
+        # 3. Escaneo + hash
         STATE.phase = "scan"
         STATE.phase_detail = "Escaneando archivos locales"
         STATE.log_info(f"Escaneando {LAYOUT_DIR} ...")
@@ -99,17 +99,19 @@ async def run_job(year: int, edition: str, language: str, workload_id: str,
         total_local = sum(f.size for f in local_files)
         STATE.log_ok(f"Encontrados {len(local_files)} archivos ({total_local} bytes)")
 
-        # 4. Master existente
+        # 4. Master existente (mapeo rel_path -> {sha256,size,key})
         STATE.phase = "master"
         STATE.phase_detail = "Leyendo master.json remoto"
         master = await asyncio.to_thread(load_master, helper, year, edition, language)
 
-        # Ya subido: por rel_path (compartido entre workloads porque el layout
-        # de Microsoft acumula archivos comunes en la raiz)
         already = {}
         for wl in master.get("workloads", {}).values():
             for f in wl.get("files", []):
-                already[f["rel_path"]] = {"sha256": f["sha256"], "size": f["size"]}
+                already[f["rel_path"]] = {
+                    "sha256": f["sha256"],
+                    "size": f["size"],
+                    "key": f.get("key") or f["rel_path"],
+                }
 
         pending = plan_upload(local_files, already, force=force)
         skip = len(local_files) - len(pending)
@@ -117,12 +119,11 @@ async def run_job(year: int, edition: str, language: str, workload_id: str,
             f"Archivos: total={len(local_files)} pendientes={len(pending)} omitidos={skip}"
         )
 
-        # 5. Subida con rel_path EXACTO (sin prefijo de workload)
+        # 5. Subida con key corta en ToDus
         STATE.phase = "upload"
         STATE.reset_progress()
         STATE.files_total = len(pending)
         STATE.bytes_total = sum(f.size for f in pending)
-
         prefix = layout_prefix(year, edition, language)
 
         async def _up_cb(bytes_done, bytes_total, files_done, files_total, rel):
@@ -132,7 +133,7 @@ async def run_job(year: int, edition: str, language: str, workload_id: str,
                 phase_detail=rel,
             )
 
-        await upload_files(
+        uploaded = await upload_files(
             helper=helper,
             workload_id=workload_id,
             files=pending,
@@ -140,10 +141,28 @@ async def run_job(year: int, edition: str, language: str, workload_id: str,
             progress_cb=_up_cb,
         )
 
-        # 6. Master final
+        # 6. Master final: TODOS los archivos, con rel_path real y key corta
         STATE.phase = "master"
         STATE.phase_detail = "Actualizando master.json"
-        files_info = {f.rel_path: {"size": f.size, "sha256": f.sha256} for f in local_files}
+        files_info = {}
+        for f in local_files:
+            if f.rel_path in uploaded:
+                key = uploaded[f.rel_path].key
+                # key en ToDus es: nc/vs/.../s/xx/hash.ext ; en master guardamos
+                # solo la parte relativa al prefijo (s/xx/hash.ext)
+                if key.startswith(prefix + "/"):
+                    key_rel = key[len(prefix) + 1:]
+                else:
+                    key_rel = key
+            else:
+                prev = already.get(f.rel_path) or {}
+                key_rel = prev.get("key") or short_rel_for(f.rel_path)
+
+            files_info[f.rel_path] = {
+                "size": f.size,
+                "sha256": f.sha256,
+                "key": key_rel,
+            }
 
         merge_workload(
             master=master,

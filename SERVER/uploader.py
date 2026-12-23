@@ -1,4 +1,4 @@
-"""uploader.py — Subida cruda del layout de un workload a ToDus."""
+"""uploader.py — Subida cruda del layout a ToDus con alias cortos."""
 
 from __future__ import annotations
 
@@ -13,6 +13,11 @@ from typing import List, Dict, Optional, Callable, Awaitable
 from todus_helper import ToDusHelper
 
 log = logging.getLogger(__name__)
+
+# Longitud máx. de cada componente de ruta en ToDus (con margen)
+MAX_COMPONENT = 40
+# Longitud máx. total de la key relativa
+MAX_REL_LEN = 200
 
 
 @dataclass
@@ -29,6 +34,35 @@ class UploadFileInfo:
     size: int
     sha256: str
     key: str
+
+
+def _safe_short_name(rel_path: str, sha256: str) -> str:
+    """Devuelve un nombre corto y único (hash + extensión original)."""
+    base = os.path.basename(rel_path)
+    _, ext = os.path.splitext(base)
+    ext = ext.lower()
+    if len(ext) > 10:
+        ext = ""
+    h = hashlib.sha1(rel_path.encode("utf-8")).hexdigest()[:16]
+    return f"{h}{ext}"
+
+
+def short_rel_for(rel_path: str) -> str:
+    """Ruta corta en ToDus para un rel_path del layout.
+
+    Estructura:
+      s/<2 primeros del hash>/<hash>.<ext>
+    Ej.: packages/foo.vsix -> s/1a/1abc...9f.vsix
+    """
+    if len(rel_path) <= MAX_REL_LEN and not _has_long_component(rel_path):
+        return rel_path
+    short = _safe_short_name(rel_path, "")
+    h = short[:16]
+    return f"s/{h[:2]}/{short}"
+
+
+def _has_long_component(rel_path: str) -> bool:
+    return any(len(part) > MAX_COMPONENT for part in rel_path.split("/"))
 
 
 def scan_layout(layout_dir: str) -> List[LocalFile]:
@@ -61,7 +95,7 @@ def _sha256_file(path: str, chunk: int = 1024 * 1024) -> str:
 
 def plan_upload(
     files: List[LocalFile],
-    already: Dict[str, dict],
+    already: Dict[str, dict],   # rel_path -> {"sha256", "size"}
     force: bool = False,
 ) -> List[LocalFile]:
     if force:
@@ -84,6 +118,10 @@ async def upload_files(
     cancel_event: Optional[asyncio.Event] = None,
     max_retries: int = 2,
 ) -> Dict[str, UploadFileInfo]:
+    """Sube cada archivo usando una key CORTA en ToDus.
+
+    Devuelve dict rel_path (real) -> UploadFileInfo con key (corta).
+    """
     uploaded: Dict[str, UploadFileInfo] = {}
     total_files = len(files)
     total_bytes = sum(f.size for f in files)
@@ -95,7 +133,8 @@ async def upload_files(
         if cancel_event and cancel_event.is_set():
             raise InterruptedError("Subida cancelada")
 
-        key = f"{key_prefix}/{f.rel_path}"
+        short_rel = short_rel_for(f.rel_path)
+        key = f"{key_prefix}/{short_rel}"
         base_bytes = bytes_done
         last_emit = [0.0]
 

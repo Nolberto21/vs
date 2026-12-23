@@ -1,29 +1,39 @@
-"""master_json.py — Lectura/escritura incremental de master.json en ToDus.
+"""master_json.py — master.json con mapping rel_path → key corta en ToDus.
 
-Esquema: uno por (year, edition, language).
-Ruta: nc/vs/{year}/{edition}/{language}/master.json
-
-Estructura en ToDus (preserva el layout de Microsoft):
-  nc/vs/{year}/{edition}/{language}/
-      master.json
-      vs_community.exe
-      catalog.json
-      packages/...
-      ... (exactamente lo que creó --layout)
-
-Cada archivo del layout se referencia por su `rel_path` relativo a la raíz
-del layout. No se añade ninguna carpeta extra.
+Esquema:
+{
+  "schema_version": 1,
+  "year": 2026, "edition": "community", "language": "es-ES",
+  "base_url": "https://stickers.todus.cu/nc/vs/2026/community/es-ES/",
+  "updated_at": "...",
+  "workloads": {
+     "<workload_id>": {
+        "display_name": "...",
+        "estimated_gb": 5.21,
+        "include_recommended": true,
+        "include_optional": false,
+        "total_size": 123,
+        "file_count": 207,
+        "uploaded_at": "...",
+        "files": [
+           {"rel_path": "Catalog.json", "size": 1234, "sha256": "…",
+            "key": "Catalog.json"},
+           {"rel_path": "packages/VeryLongName.vsix", "size": 999, "sha256": "…",
+            "key": "s/1a/1abc2def...9f.vsix"}
+        ]
+     }
+  }
+}
 """
 
 from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Dict, Optional
+from typing import Dict
 
 from todus_helper import ToDusHelper
 from config import TODUS_PREFIX
-
 
 SCHEMA_VERSION = 1
 
@@ -33,7 +43,6 @@ def master_key(year: int, edition: str, language: str) -> str:
 
 
 def layout_prefix(year: int, edition: str, language: str) -> str:
-    """Prefijo base del layout de Microsoft en ToDus."""
     return f"{TODUS_PREFIX}/{year}/{edition.lower()}/{language}"
 
 
@@ -47,9 +56,7 @@ def load_master(helper: ToDusHelper, year: int, edition: str, language: str) -> 
     if not data:
         return {
             "schema_version": SCHEMA_VERSION,
-            "year": year,
-            "edition": edition.lower(),
-            "language": language,
+            "year": year, "edition": edition.lower(), "language": language,
             "base_url": base_url_for(helper, year, edition, language),
             "updated_at": _now(),
             "workloads": {},
@@ -59,22 +66,19 @@ def load_master(helper: ToDusHelper, year: int, edition: str, language: str) -> 
     except Exception:
         return {
             "schema_version": SCHEMA_VERSION,
-            "year": year,
-            "edition": edition.lower(),
-            "language": language,
+            "year": year, "edition": edition.lower(), "language": language,
             "base_url": base_url_for(helper, year, edition, language),
             "updated_at": _now(),
             "workloads": {},
         }
 
 
-def save_master(helper: ToDusHelper, year: int, edition: str, language: str, master: dict) -> bool:
+def save_master(helper, year, edition, language, master) -> bool:
     master["schema_version"] = SCHEMA_VERSION
     master["updated_at"] = _now()
     key = master_key(year, edition, language)
     blob = json.dumps(master, indent=2, ensure_ascii=False).encode("utf-8")
-    res = helper.put_bytes(key, blob, content_type="application/json")
-    return res.success
+    return helper.put_bytes(key, blob, content_type="application/json").success
 
 
 def merge_workload(
@@ -84,13 +88,8 @@ def merge_workload(
     estimated_gb: float,
     include_recommended: bool,
     include_optional: bool,
-    files_info: Dict[str, dict],     # rel_path (relativo a layout) -> {size, sha256}
+    files_info: Dict[str, dict],   # rel_path -> {size, sha256, key}
 ) -> None:
-    """Registra/actualiza un workload en master.
-
-    files_info contiene TODOS los archivos vistos en el layout tras --add <workload>.
-    Se acumulan en la entrada del workload (por rel_path) sin duplicar si coinciden.
-    """
     existing = master.get("workloads", {}).get(workload_id, {})
     existing_files = {f["rel_path"]: f for f in existing.get("files", [])}
 
@@ -99,6 +98,7 @@ def merge_workload(
             "rel_path": rel,
             "size": info["size"],
             "sha256": info["sha256"],
+            "key": info.get("key") or rel,
         }
 
     files_list = sorted(existing_files.values(), key=lambda x: x["rel_path"])
