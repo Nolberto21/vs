@@ -1,8 +1,4 @@
-"""panel_server.py — FastAPI + SSE para el panel de control.
-
-Se arranca en un thread desde main.py. El job NO arranca automáticamente:
-se dispara cuando el usuario pulsa "Iniciar" en el HTML → POST /api/start.
-"""
+"""panel_server.py — FastAPI + SSE para el panel de control."""
 
 from __future__ import annotations
 
@@ -11,8 +7,6 @@ import json
 import logging
 import os
 import shutil
-import threading
-import time
 from pathlib import Path
 from typing import Optional
 
@@ -22,28 +16,31 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 
-from config import PANEL_HOST, PANEL_PORT, LAYOUT_DIR
+from config import LAYOUT_DIR
 from state import STATE
 from workloads import WORKLOADS, LANGUAGES, EDITIONS, YEARS, WORKLOAD_BY_ID
 from todus_helper import ToDusHelper
 from master_json import load_master, save_master, workload_key_prefix
-from tunnel import iniciar_flaregui
 
 log = logging.getLogger(__name__)
 
 app = FastAPI(title="VS Offline Uploader Panel")
 
-_STATIC_DIR = Path(__file__).parent / "static"
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
-_flaregui_proc = None
 _public_url: Optional[str] = None
 
-# Referencia al job en ejecución (para poder cancelar)
-_job_runner = None
+
+@app.on_event("startup")
+async def _startup():
+    STATE.set_loop(asyncio.get_running_loop())
 
 
-# ─── Rutas ────────────────────────────────────────────────────────────────
+@app.get("/ping")
+async def ping():
+    return {"status": "ok"}
+
 
 @app.get("/", response_class=HTMLResponse)
 async def index():
@@ -116,14 +113,11 @@ async def api_master(year: int, edition: str, language: str):
 
 @app.post("/api/start")
 async def api_start(req: Request):
-    """Dispara el pipeline (descarga + hash + subida) con los parámetros del HTML."""
-    global _job_runner
-
+    """Dispara el pipeline dentro del proceso de Uvicorn (mismo STATE/SSE)."""
     if STATE.status == "RUNNING":
         raise HTTPException(409, "Ya hay un job en ejecución")
 
     body = await req.json()
-
     year = int(body.get("year", 2026))
     edition = str(body.get("edition", "community")).lower()
     language = str(body.get("language", "es-ES"))
@@ -136,24 +130,18 @@ async def api_start(req: Request):
     if not workload:
         raise HTTPException(400, f"Workload desconocido: {workload_id}")
 
-    # Import diferido para no cargar main.py en import-time del panel
+    # Import diferido para evitar ejecutar main() al importar
     from main import run_job
 
-    _job_runner = threading.Thread(
-        target=lambda: asyncio.run(run_job(
-            year=year,
-            edition=edition,
-            language=language,
-            workload_id=workload_id,
-            include_recommended=include_recommended,
-            include_optional=include_optional,
-            force=force,
-        )),
-        daemon=True,
-        name="vs_job",
-    )
-    _job_runner.start()
-
+    asyncio.create_task(run_job(
+        year=year,
+        edition=edition,
+        language=language,
+        workload_id=workload_id,
+        include_recommended=include_recommended,
+        include_optional=include_optional,
+        force=force,
+    ))
     return JSONResponse({"ok": True, "message": "Job lanzado"})
 
 
@@ -192,54 +180,3 @@ async def api_delete_local(req: Request):
     ok = await asyncio.to_thread(_do)
     STATE.log_info(f"🗑️ Borrado local: {LAYOUT_DIR} → {ok}")
     return JSONResponse({"ok": True, "deleted": ok})
-
-
-# ─── Arranque en thread ───────────────────────────────────────────────────
-
-def _esperar_panel(timeout: int = 30) -> bool:
-    import requests
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            r = requests.get(f"http://127.0.0.1:{PANEL_PORT}/api/state", timeout=2)
-            if r.ok:
-                return True
-        except Exception:
-            pass
-        time.sleep(0.5)
-    return False
-
-
-def run_in_thread() -> None:
-    """Arranca uvicorn + flaregui en threads daemon."""
-    import uvicorn
-
-    def _serve():
-        uvicorn.run(
-            app,
-            host=PANEL_HOST,
-            port=PANEL_PORT,
-            log_level="warning",
-            access_log=False,
-        )
-
-    t = threading.Thread(target=_serve, daemon=True, name="uvicorn")
-    t.start()
-
-    if not _esperar_panel():
-        log.warning("[panel] uvicorn no respondió a tiempo")
-        return
-
-    global _flaregui_proc, _public_url
-
-    def _tunnel_thread():
-        global _flaregui_proc, _public_url
-        proc, url = iniciar_flaregui(PANEL_PORT)
-        _flaregui_proc = proc
-        _public_url = url
-        if url:
-            STATE.log_info(f"🌐 Panel público: {url}")
-        else:
-            STATE.log_warn("⚠️ No se pudo crear el túnel público")
-
-    threading.Thread(target=_tunnel_thread, daemon=True, name="flaregui").start()

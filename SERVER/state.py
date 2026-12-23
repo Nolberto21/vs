@@ -1,4 +1,4 @@
-"""state.py — Estado vivo del job + buffer de logs + control de ejecución."""
+"""state.py — Estado vivo del job + buffer de logs + SSE thread-safe."""
 
 from __future__ import annotations
 
@@ -11,13 +11,12 @@ from typing import List, Optional
 @dataclass
 class LogEntry:
     ts: float
-    level: str       # DEBUG | INFO | OK | WARN | ERROR | STEP
+    level: str
     message: str
 
 
 @dataclass
 class JobState:
-    # Identificación
     job_id: str = ""
     status: str = "IDLE"          # IDLE | RUNNING | DONE | ERROR | CANCELLED
     year: int = 0
@@ -26,16 +25,13 @@ class JobState:
     workload: str = ""
     workload_display: str = ""
 
-    # Configuración del job actual
     include_recommended: bool = True
     include_optional: bool = False
     force: bool = False
 
-    # Fase actual
-    phase: str = ""               # bootstrapper | layout | scan | hash | upload | master
+    phase: str = ""
     phase_detail: str = ""
 
-    # Progreso
     bytes_done: int = 0
     bytes_total: int = 0
     files_done: int = 0
@@ -44,17 +40,16 @@ class JobState:
     eta_seconds: Optional[float] = None
     last_progress_ts: float = 0.0
 
-    # Errores
     last_error: Optional[str] = None
-
-    # Logs
     logs: List[LogEntry] = field(default_factory=list)
 
-    # Suscriptores SSE
     _subs: List[asyncio.Queue] = field(default_factory=list, repr=False)
+    _loop: Optional[asyncio.AbstractEventLoop] = field(default=None, repr=False)
 
-    # Job en ejecución (para cancelar)
-    _job_task: Optional[asyncio.Task] = field(default=None, repr=False)
+    # ─── Loop ──────────────────────────────────────────────────────────
+
+    def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
 
     # ─── Logging ───────────────────────────────────────────────────────
 
@@ -80,9 +75,9 @@ class JobState:
         if "bytes_done" in kwargs and self.bytes_done != kwargs["bytes_done"]:
             dt = now - self.last_progress_ts if self.last_progress_ts else 0
             db = kwargs["bytes_done"] - self.bytes_done
-            if dt > 0.5:
+            if dt >= 0.4:
                 self.speed_bps = db / dt
-            self.last_progress_ts = now
+                self.last_progress_ts = now
         for k, v in kwargs.items():
             setattr(self, k, v)
         if self.speed_bps > 0 and self.bytes_total > 0:
@@ -140,16 +135,25 @@ class JobState:
             pass
 
     def _broadcast(self, payload: dict) -> None:
-        for q in list(self._subs):
+        def _put(queue: asyncio.Queue):
             try:
-                q.put_nowait(payload)
+                queue.put_nowait(payload)
             except asyncio.QueueFull:
                 pass
+
+        if self._loop and self._loop.is_running():
+            for q in list(self._subs):
+                try:
+                    self._loop.call_soon_threadsafe(_put, q)
+                except Exception:
+                    pass
+        else:
+            for q in list(self._subs):
+                _put(q)
 
 
 def _entry_dict(e: LogEntry) -> dict:
     return {"ts": e.ts, "level": e.level, "message": e.message}
 
 
-# Instancia global compartida
 STATE = JobState()

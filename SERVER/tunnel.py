@@ -1,4 +1,4 @@
-"""tunnel.py — Arranque de flaregui (npx) con reintentos."""
+"""tunnel.py — Arranque de flaregui (npx) con reintentos, igual que HLS."""
 
 from __future__ import annotations
 
@@ -6,55 +6,39 @@ import re
 import subprocess
 import time
 import logging
-import shutil
 from pathlib import Path
-
-from config import PANEL_PORT
 
 log = logging.getLogger(__name__)
 
 _URL_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
-LOG_FILE = Path("flaregui_output.log")
+LOG_FILE = Path(__file__).resolve().parent / "flaregui_output.log"
 
 
-def _npx_cmd() -> list[str]:
-    npx = shutil.which("npx")
-    if not npx:
-        npx = "npx.cmd"
-    return [npx]
-
-
-def iniciar_flaregui(port: int = PANEL_PORT, max_intentos: int = 3,
+def iniciar_flaregui(port: int, max_intentos: int = 3,
                      timeout_por_intento: int = 60):
+    """Arranca `npx -y flaregui --port {port}` y devuelve (process, url)."""
     for intento in range(1, max_intentos + 1):
-        log.info(f"[FlareGUI] Intento {intento}/{max_intentos}")
         print(f"[FlareGUI] Iniciando túnel (Intento {intento}/{max_intentos})...",
               flush=True)
+        log.info(f"[FlareGUI] Intento {intento}/{max_intentos}")
 
         LOG_FILE.write_text("", encoding="utf-8")
         f_out = open(LOG_FILE, "a", encoding="utf-8")
 
-        # flaregui usa 3000 por defecto; no pasamos --port
-        cmd = _npx_cmd() + ["-y", "flaregui"]
-        log.info(f"[FlareGUI] Comando: {' '.join(cmd)}")
-
-        try:
-            process = subprocess.Popen(
-                cmd,
-                stdout=f_out,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
-        except FileNotFoundError:
-            log.error("[FlareGUI] npx no encontrado en PATH")
-            f_out.close()
-            return None, None
+        process = subprocess.Popen(
+            f"npx -y flaregui --port {port}",
+            shell=True,
+            stdout=f_out,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
 
         url = None
         for segundo in range(timeout_por_intento):
             time.sleep(1)
             if process.poll() is not None:
-                log.warning(f"[FlareGUI] Proceso terminó en segundo {segundo}")
+                print(f"[FlareGUI] [WARN] El proceso terminó en segundo {segundo}.",
+                      flush=True)
                 break
             try:
                 content = LOG_FILE.read_text(encoding="utf-8")
@@ -66,10 +50,11 @@ def iniciar_flaregui(port: int = PANEL_PORT, max_intentos: int = 3,
                 pass
 
         if url:
-            log.info(f"[FlareGUI] URL detectada: {url}")
+            print(f"[FlareGUI] [OK] URL detectada: {url}", flush=True)
             print(f"\n🌐 PANEL PÚBLICO: {url}\n", flush=True)
             return process, url
 
+        print(f"[FlareGUI] [WARN] No se detectó URL en intento {intento}.", flush=True)
         try:
             process.terminate()
         except Exception:
@@ -77,7 +62,16 @@ def iniciar_flaregui(port: int = PANEL_PORT, max_intentos: int = 3,
         finally:
             f_out.close()
 
+        try:
+            lines = LOG_FILE.read_text(encoding="utf-8").splitlines()
+            print("[FlareGUI] Últimas líneas del log:", flush=True)
+            for line in lines[-10:]:
+                print("  ", line, flush=True)
+        except Exception:
+            pass
+
         time.sleep(3)
 
-    log.error("[FlareGUI] No se pudo obtener la URL tras varios intentos")
+    print(f"[FlareGUI] [ERROR] No se obtuvo URL tras {max_intentos} intentos.",
+          flush=True)
     return None, None

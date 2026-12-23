@@ -1,27 +1,23 @@
-"""main.py — Orquestador principal del job.
-
-Flujo:
-  1. Arranca el panel (FastAPI) en thread + flaregui tunnel.
-  2. Espera a que el usuario pulse "Iniciar" en el HTML → POST /api/start.
-  3. run_job() se ejecuta con los parámetros recibidos del HTML.
-  4. (No borra nada automáticamente.)
-"""
+"""main.py — Lanzador (uvicorn subproceso + flaregui) + run_job()."""
 
 from __future__ import annotations
 
 import os
 import sys
+import time
+import uuid
+import asyncio
+import logging
+import subprocess
 from pathlib import Path
+
+import requests
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-import asyncio
-import uuid
-import logging
-
-from config import LAYOUT_DIR
+from config import PANEL_HOST, PANEL_PORT, LAYOUT_DIR
 from workloads import WORKLOAD_BY_ID
 from state import STATE
 from todus_helper import ToDusHelper
@@ -31,13 +27,16 @@ from master_json import (
     load_master, save_master, merge_workload,
     workload_key_prefix, base_url_for,
 )
-import panel_server
+from tunnel import iniciar_flaregui
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 log = logging.getLogger("main")
+
+PORT = PANEL_PORT
+SERVER_URL = f"http://127.0.0.1:{PORT}"
 
 
 async def run_job(
@@ -49,7 +48,6 @@ async def run_job(
     include_optional: bool,
     force: bool,
 ) -> None:
-    """Ejecuta el pipeline completo con los parámetros dados."""
     workload = WORKLOAD_BY_ID.get(workload_id)
     if not workload:
         STATE.log_error(f"Workload desconocido: {workload_id}")
@@ -73,13 +71,15 @@ async def run_job(
     STATE.log_step(f"Job {STATE.job_id} iniciado")
     STATE.log_info(f"Año={year} Edición={edition} Idioma={language}")
     STATE.log_info(f"Workload={workload_id} ({workload.display_name})")
-    STATE.log_info(f"includeRecommended={include_recommended} "
-                   f"includeOptional={include_optional} force={force}")
+    STATE.log_info(
+        f"includeRecommended={include_recommended} "
+        f"includeOptional={include_optional} force={force}"
+    )
 
     helper = ToDusHelper()
 
     try:
-        # ─── 1. Bootstrapper ───────────────────────────────────────────
+        # 1. Bootstrapper
         STATE.phase = "bootstrapper"
         STATE.phase_detail = "Descargando bootstrapper"
 
@@ -91,7 +91,7 @@ async def run_job(
 
         await asyncio.to_thread(download_bootstrapper, year, edition, _boot_cb)
 
-        # ─── 2. Layout ─────────────────────────────────────────────────
+        # 2. Layout
         STATE.phase = "layout"
         STATE.reset_progress()
         await create_layout(
@@ -102,7 +102,7 @@ async def run_job(
             estimated_gb=workload.estimated_gb,
         )
 
-        # ─── 3. Escaneo + hash ─────────────────────────────────────────
+        # 3. Escaneo + hash
         STATE.phase = "scan"
         STATE.phase_detail = "Escaneando archivos locales"
         STATE.log_info(f"Escaneando {LAYOUT_DIR} …")
@@ -111,7 +111,7 @@ async def run_job(
         total_local = sum(f.size for f in local_files)
         STATE.log_ok(f"Encontrados {len(local_files)} archivos ({total_local} bytes)")
 
-        # ─── 4. Master existente ───────────────────────────────────────
+        # 4. Master existente
         STATE.phase = "master"
         STATE.phase_detail = "Leyendo master.json remoto"
         master = await asyncio.to_thread(load_master, helper, year, edition, language)
@@ -124,13 +124,15 @@ async def run_job(
                 "size": f["size"],
             }
 
-        # ─── 5. Plan de subida ─────────────────────────────────────────
+        # 5. Plan de subida
         pending = plan_upload(local_files, already, force=force)
         skip = len(local_files) - len(pending)
-        STATE.log_info(f"Archivos: total={len(local_files)} "
-                       f"pendientes={len(pending)} omitidos={skip}")
+        STATE.log_info(
+            f"Archivos: total={len(local_files)} "
+            f"pendientes={len(pending)} omitidos={skip}"
+        )
 
-        # ─── 6. Subida ─────────────────────────────────────────────────
+        # 6. Subida
         STATE.phase = "upload"
         STATE.reset_progress()
         STATE.files_total = len(pending)
@@ -147,7 +149,7 @@ async def run_job(
                 phase_detail=rel,
             )
 
-        uploaded = await upload_files(
+        await upload_files(
             helper=helper,
             workload_id=workload_id,
             files=pending,
@@ -155,7 +157,7 @@ async def run_job(
             progress_cb=_up_cb,
         )
 
-        # ─── 7. Master final ───────────────────────────────────────────
+        # 7. Master final
         STATE.phase = "master"
         STATE.phase_detail = "Actualizando master.json"
         files_info = {}
@@ -181,8 +183,10 @@ async def run_job(
         STATE.status = "DONE"
         STATE.phase = "done"
         STATE.phase_detail = f"Workload {workload_id} completado"
-        STATE.log_ok(f"✅ Completado. master.json en "
-                     f"{base_url_for(helper, year, edition, language)}")
+        STATE.log_ok(
+            f"✅ Completado. master.json en "
+            f"{base_url_for(helper, year, edition, language)}"
+        )
 
     except InterruptedError as e:
         STATE.status = "CANCELLED"
@@ -194,17 +198,55 @@ async def run_job(
         log.exception("Error en job")
 
 
-def main() -> None:
-    # Solo arranca el panel. El job se dispara desde el HTML → /api/start
-    panel_server.run_in_thread()
+def esperar_servidor(server_process, timeout: int = 60) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if server_process.poll() is not None:
+            raise RuntimeError("El servidor web terminó inesperadamente.")
+        try:
+            if requests.get(f"{SERVER_URL}/ping", timeout=2).ok:
+                print(f"[VS] [OK] Servidor local listo en el puerto {PORT}.", flush=True)
+                return
+        except requests.RequestException:
+            pass
+        time.sleep(1)
+    raise RuntimeError("El servidor web no respondió a tiempo.")
 
-    log.info("Panel iniciado. Esperando a que el usuario lance un job desde el HTML…")
+
+def main() -> None:
+    print(f"[VS] Iniciando servidor web en puerto {PORT}...", flush=True)
+
+    server_process = subprocess.Popen(
+        [
+            sys.executable, "-u", "-m", "uvicorn",
+            "panel_server:app",
+            "--host", PANEL_HOST,
+            "--port", str(PORT),
+        ],
+        cwd=str(_HERE),
+    )
+    esperar_servidor(server_process)
+
+    flaregui_process, url_publica = iniciar_flaregui(PORT)
+
+    if url_publica:
+        print(f"\n✅ Abre el panel en: {url_publica}\n", flush=True)
+    else:
+        print("⚠️ No se pudo obtener la URL pública del túnel.", flush=True)
+
     try:
         while True:
-            import time
-            time.sleep(60)
+            time.sleep(10)
+            if server_process.poll() is not None:
+                print("[VS] [ERROR] El servidor web ha caído.", flush=True)
+                break
+            if flaregui_process is not None and flaregui_process.poll() is not None:
+                print("[VS] [WARN] El túnel cayó; reintentando...", flush=True)
+                flaregui_process, url_publica = iniciar_flaregui(PORT)
+                if url_publica:
+                    print(f"\n🌐 NUEVO PANEL PÚBLICO: {url_publica}\n", flush=True)
     except KeyboardInterrupt:
-        log.info("Saliendo…")
+        print("[VS] Saliendo...", flush=True)
 
 
 if __name__ == "__main__":

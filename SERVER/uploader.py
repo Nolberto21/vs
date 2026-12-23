@@ -1,17 +1,12 @@
-"""uploader.py — Subida cruda del layout de un workload a ToDus.
-
-Escanea C:/vs_layout tras `vs_community.exe --layout`, calcula sha256 por
-archivo, compara con master.json existente y sube solo lo que falta.
-Reporta progreso en bytes para la barra y ETA.
-"""
+"""uploader.py — Subida cruda del layout de un workload a ToDus."""
 
 from __future__ import annotations
 
 import os
 import hashlib
 import asyncio
-import logging
 import time
+import logging
 from dataclasses import dataclass
 from typing import List, Dict, Optional, Callable, Awaitable
 
@@ -89,28 +84,49 @@ async def upload_files(
     cancel_event: Optional[asyncio.Event] = None,
     max_retries: int = 2,
 ) -> Dict[str, UploadFileInfo]:
-    """Sube archivos secuencialmente.
-
-    progress_cb(bytes_done, bytes_total, files_done, files_total, current_rel)
-    """
     uploaded: Dict[str, UploadFileInfo] = {}
     total_files = len(files)
     total_bytes = sum(f.size for f in files)
     bytes_done = 0
     files_done = 0
+    loop = asyncio.get_running_loop()
 
     for f in files:
         if cancel_event and cancel_event.is_set():
             raise InterruptedError("Subida cancelada")
 
         key = f"{key_prefix}/{f.rel_path}"
+        base_bytes = bytes_done
+        last_emit = [0.0]
+
+        def _file_progress(current_uploaded: int, current_total: int):
+            now = time.time()
+            if current_uploaded < current_total and now - last_emit[0] < 0.5:
+                return
+            last_emit[0] = now
+            if progress_cb:
+                asyncio.run_coroutine_threadsafe(
+                    progress_cb(
+                        base_bytes + current_uploaded,
+                        total_bytes,
+                        files_done,
+                        total_files,
+                        f.rel_path,
+                    ),
+                    loop,
+                )
 
         last_err = None
         for attempt in range(max_retries + 1):
             if cancel_event and cancel_event.is_set():
                 raise InterruptedError("Subida cancelada")
 
-            res = await asyncio.to_thread(helper.upload_file, f.abs_path, key)
+            res = await asyncio.to_thread(
+                helper.upload_file,
+                f.abs_path,
+                key,
+                _file_progress,
+            )
             if res.success:
                 uploaded[f.rel_path] = UploadFileInfo(
                     rel_path=f.rel_path,
