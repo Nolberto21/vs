@@ -180,7 +180,7 @@ def main() -> None:
     )
     esperar_servidor(server_process)
 
-    _post_log("STEP", "Levantando túneles (cloudflared + flaregui)…")
+        _post_log("STEP", "Levantando túneles (cloudflared + flaregui)…")
     tuneles = iniciar_tuneles(PORT)
     urls = {
         "cloudflared": tuneles["cloudflared"]["url"],
@@ -190,17 +190,23 @@ def main() -> None:
 
     if urls["cloudflared"]:
         _post_log("OK", f"🌐 Cloudflared: {urls['cloudflared']}")
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(f"::notice title=PANEL Cloudflared::{urls['cloudflared']}", flush=True)
     else:
         _post_log("WARN", "⚠️ Cloudflared sin URL")
+
     if urls["flaregui"]:
         _post_log("OK", f"🌐 FlareGUI: {urls['flaregui']}")
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(f"::notice title=PANEL FlareGUI::{urls['flaregui']}", flush=True)
     else:
         _post_log("WARN", "⚠️ FlareGUI sin URL")
 
-    print("\n========================================================", flush=True)
-    print(f"✅ PANEL Cloudflared: {urls['cloudflared'] or 'SIN URL'}", flush=True)
-    print(f"✅ PANEL FlareGUI:    {urls['flaregui'] or 'SIN URL'}", flush=True)
-    print("========================================================\n", flush=True)
+    print("\n############################################################", flush=True)
+    print("#  PANEL WEB - COPIA UNA DE ESTAS URLs:", flush=True)
+    print(f"#  Cloudflared -> {urls['cloudflared'] or '(no disponible)'}", flush=True)
+    print(f"#  FlareGUI    -> {urls['flaregui'] or '(no disponible)'}", flush=True)
+    print("############################################################\n", flush=True)
 
     try:
         while True:
