@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import List, Optional, Dict
 
 
 @dataclass
@@ -18,7 +18,7 @@ class LogEntry:
 @dataclass
 class JobState:
     job_id: str = ""
-    status: str = "IDLE"          # IDLE | RUNNING | DONE | ERROR | CANCELLED
+    status: str = "IDLE"
     year: int = 0
     edition: str = ""
     language: str = ""
@@ -43,13 +43,24 @@ class JobState:
     last_error: Optional[str] = None
     logs: List[LogEntry] = field(default_factory=list)
 
+    public_urls: Dict[str, Optional[str]] = field(
+        default_factory=lambda: {"cloudflared": None, "flaregui": None}
+    )
+
     _subs: List[asyncio.Queue] = field(default_factory=list, repr=False)
     _loop: Optional[asyncio.AbstractEventLoop] = field(default=None, repr=False)
 
-    # ─── Loop ──────────────────────────────────────────────────────────
-
     def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
+
+    def set_public_urls(self, urls: Dict[str, Optional[str]]) -> None:
+        self.public_urls = dict(urls)
+        self._broadcast({
+            "type": "state",
+            "state": self.snapshot(),
+            "public_urls": self.public_urls,
+            "public_url": self.public_urls.get("cloudflared") or self.public_urls.get("flaregui"),
+        })
 
     # ─── Logging ───────────────────────────────────────────────────────
 
@@ -83,7 +94,12 @@ class JobState:
         if self.speed_bps > 0 and self.bytes_total > 0:
             remaining = max(0, self.bytes_total - self.bytes_done)
             self.eta_seconds = remaining / self.speed_bps
-        self._broadcast({"type": "state", "state": self.snapshot()})
+        self._broadcast({
+            "type": "state",
+            "state": self.snapshot(),
+            "public_urls": self.public_urls,
+            "public_url": self.public_urls.get("cloudflared") or self.public_urls.get("flaregui"),
+        })
 
     def reset_progress(self) -> None:
         self.bytes_done = 0
@@ -119,6 +135,7 @@ class JobState:
             "eta_seconds": self.eta_seconds,
             "percent": pct,
             "error": self.last_error,
+            "public_urls": self.public_urls,
         }
 
     # ─── Suscriptores SSE ──────────────────────────────────────────────

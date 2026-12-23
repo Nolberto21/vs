@@ -84,17 +84,57 @@ function connectSSE() {
   };
 }
 
+// ─── Helper: enlaza un badge con una URL (click = copiar) ─────────────────
+function _bindUrlBadge(el, url, label) {
+  if (!el) return;
+  if (!url) {
+    el.textContent = `${label}: –`;
+    el.removeAttribute("href");
+    el.onclick = null;
+    el.title = "Sin URL todavía";
+    return;
+  }
+  const short = url.replace(/^https?:\/\//, "");
+  el.textContent = `${label}: ${short.slice(0, 26)}${short.length > 26 ? "…" : ""}`;
+  el.href = url;
+  el.title = `${url}  (click para copiar)`;
+  el.onclick = (e) => {
+    e.preventDefault();
+    navigator.clipboard.writeText(url).then(() => {
+      el.textContent = "✅ copiado";
+      setTimeout(() => _bindUrlBadge(el, url, label), 1200);
+    }).catch(() => {
+      window.open(url, "_blank");
+    });
+  };
+}
+
+// ─── Actualiza todo el estado en la UI ────────────────────────────────────
 function updateState(s, publicUrl) {
-  if (publicUrl) {
-    const b = $("#public-url");
-    b.textContent = publicUrl;
-    b.onclick = () => {
-      navigator.clipboard.writeText(publicUrl);
-      b.textContent = "✅ copiado";
-      setTimeout(() => { b.textContent = publicUrl; }, 1200);
-    };
+  // URLs públicas: s.public_urls tiene {cloudflared, flaregui}
+  const urls = s.public_urls || {};
+  const cf = urls.cloudflared || null;
+  const fg = urls.flaregui || null;
+
+  // Cabecera nueva con dos badges
+  _bindUrlBadge($("#public-url-cf"), cf, "CF");
+  _bindUrlBadge($("#public-url-fg"), fg, "FG");
+
+  // Fallback por si el HTML todavía tiene un solo #public-url
+  const legacy = $("#public-url");
+  if (legacy) {
+    const chosen = cf || fg || publicUrl || null;
+    if (chosen) {
+      legacy.textContent = chosen;
+      legacy.onclick = () => {
+        navigator.clipboard.writeText(chosen);
+        legacy.textContent = "✅ copiado";
+        setTimeout(() => { legacy.textContent = chosen; }, 1200);
+      };
+    }
   }
 
+  // ─── Badge de estado ───────────────────────────────────────────────
   const badge = $("#status-badge");
   badge.textContent = s.status || "IDLE";
   badge.className = "badge";
@@ -103,6 +143,7 @@ function updateState(s, publicUrl) {
   else if (s.status === "ERROR") badge.classList.add("error");
   else if (s.status === "CANCELLED") badge.classList.add("cancelled");
 
+  // ─── Campos de estado ──────────────────────────────────────────────
   $("#st-job").textContent = s.job_id || "–";
   $("#st-phase").textContent = s.phase || "–";
   $("#st-year").textContent = s.year || "–";
@@ -121,10 +162,10 @@ function updateState(s, publicUrl) {
     ? s.percent
     : (s.bytes_total > 0 ? Math.min(100, (s.bytes_done / s.bytes_total) * 100) : 0);
   $("#st-bar").style.width = `${pct.toFixed(1)}%`;
-  $("#st-percent").textContent = `${pct.toFixed(1)}%`;
+  if ($("#st-percent")) $("#st-percent").textContent = `${pct.toFixed(1)}%`;
   $("#st-error").textContent = s.error || "";
 
-  // Bloquear botón si job en curso
+  // Bloquear botón mientras el job corre
   const btn = $("#btn-start");
   if (btn) btn.disabled = (s.status === "RUNNING");
 }

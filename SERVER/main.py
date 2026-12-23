@@ -1,4 +1,4 @@
-"""main.py — Lanzador (uvicorn subproceso + flaregui) + run_job()."""
+"""main.py — Lanzador (uvicorn subproceso + cloudflared + flaregui) + run_job()."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from master_json import (
     load_master, save_master, merge_workload,
     workload_key_prefix, base_url_for,
 )
-from tunnel import iniciar_flaregui
+from tunnel import iniciar_tuneles, asegurar_cloudflared
 
 logging.basicConfig(
     level=logging.INFO,
@@ -79,7 +79,6 @@ async def run_job(
     helper = ToDusHelper()
 
     try:
-        # 1. Bootstrapper
         STATE.phase = "bootstrapper"
         STATE.phase_detail = "Descargando bootstrapper"
 
@@ -91,7 +90,6 @@ async def run_job(
 
         await asyncio.to_thread(download_bootstrapper, year, edition, _boot_cb)
 
-        # 2. Layout
         STATE.phase = "layout"
         STATE.reset_progress()
         await create_layout(
@@ -102,7 +100,6 @@ async def run_job(
             estimated_gb=workload.estimated_gb,
         )
 
-        # 3. Escaneo + hash
         STATE.phase = "scan"
         STATE.phase_detail = "Escaneando archivos locales"
         STATE.log_info(f"Escaneando {LAYOUT_DIR} …")
@@ -111,7 +108,6 @@ async def run_job(
         total_local = sum(f.size for f in local_files)
         STATE.log_ok(f"Encontrados {len(local_files)} archivos ({total_local} bytes)")
 
-        # 4. Master existente
         STATE.phase = "master"
         STATE.phase_detail = "Leyendo master.json remoto"
         master = await asyncio.to_thread(load_master, helper, year, edition, language)
@@ -124,7 +120,6 @@ async def run_job(
                 "size": f["size"],
             }
 
-        # 5. Plan de subida
         pending = plan_upload(local_files, already, force=force)
         skip = len(local_files) - len(pending)
         STATE.log_info(
@@ -132,7 +127,6 @@ async def run_job(
             f"pendientes={len(pending)} omitidos={skip}"
         )
 
-        # 6. Subida
         STATE.phase = "upload"
         STATE.reset_progress()
         STATE.files_total = len(pending)
@@ -157,7 +151,6 @@ async def run_job(
             progress_cb=_up_cb,
         )
 
-        # 7. Master final
         STATE.phase = "master"
         STATE.phase_detail = "Actualizando master.json"
         files_info = {}
@@ -216,6 +209,13 @@ def esperar_servidor(server_process, timeout: int = 60) -> None:
 def main() -> None:
     print(f"[VS] Iniciando servidor web en puerto {PORT}...", flush=True)
 
+    # 1) Asegurar cloudflared.exe antes de todo
+    try:
+        asegurar_cloudflared()
+    except Exception as e:
+        print(f"[VS] [WARN] No se pudo preparar cloudflared.exe: {e}", flush=True)
+
+    # 2) Uvicorn en subproceso (0.0.0.0 para IPv4)
     server_process = subprocess.Popen(
         [
             sys.executable, "-u", "-m", "uvicorn",
@@ -227,12 +227,23 @@ def main() -> None:
     )
     esperar_servidor(server_process)
 
-    flaregui_process, url_publica = iniciar_flaregui(PORT)
+    # 3) Levantar cloudflared.exe (127.0.0.1) + flaregui a la vez
+    tuneles = iniciar_tuneles(PORT)
 
-    if url_publica:
-        print(f"\n✅ Abre el panel en: {url_publica}\n", flush=True)
-    else:
-        print("⚠️ No se pudo obtener la URL pública del túnel.", flush=True)
+    # 4) Registrar URLs en STATE/panel
+    import panel_server
+    panel_server.set_public_urls({
+        "cloudflared": tuneles.get("cloudflared", {}).get("url"),
+        "flaregui": tuneles.get("flaregui", {}).get("url"),
+    })
+
+    cf_url = tuneles.get("cloudflared", {}).get("url")
+    fg_url = tuneles.get("flaregui", {}).get("url")
+
+    if cf_url:
+        STATE.log_info(f"🌐 Panel público (Cloudflared): {cf_url}")
+    if fg_url:
+        STATE.log_info(f"🌐 Panel público (FlareGUI): {fg_url}")
 
     try:
         while True:
@@ -240,11 +251,6 @@ def main() -> None:
             if server_process.poll() is not None:
                 print("[VS] [ERROR] El servidor web ha caído.", flush=True)
                 break
-            if flaregui_process is not None and flaregui_process.poll() is not None:
-                print("[VS] [WARN] El túnel cayó; reintentando...", flush=True)
-                flaregui_process, url_publica = iniciar_flaregui(PORT)
-                if url_publica:
-                    print(f"\n🌐 NUEVO PANEL PÚBLICO: {url_publica}\n", flush=True)
     except KeyboardInterrupt:
         print("[VS] Saliendo...", flush=True)
 

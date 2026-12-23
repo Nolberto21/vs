@@ -8,7 +8,7 @@ import logging
 import os
 import shutil
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Dict
 
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import (
@@ -29,7 +29,15 @@ app = FastAPI(title="VS Offline Uploader Panel")
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
-_public_url: Optional[str] = None
+_public_urls: Dict[str, Optional[str]] = {
+    "cloudflared": None,
+    "flaregui": None,
+}
+
+
+def set_public_urls(urls: Dict[str, Optional[str]]) -> None:
+    _public_urls.update(urls)
+    STATE.set_public_urls(_public_urls)
 
 
 @app.on_event("startup")
@@ -51,7 +59,8 @@ async def index():
 async def api_state():
     return JSONResponse({
         **STATE.snapshot(),
-        "public_url": _public_url,
+        "public_urls": _public_urls,
+        "public_url": _public_urls.get("cloudflared") or _public_urls.get("flaregui"),
     })
 
 
@@ -63,7 +72,8 @@ async def api_events(request: Request):
             initial = {
                 "type": "state",
                 "state": STATE.snapshot(),
-                "public_url": _public_url,
+                "public_urls": _public_urls,
+                "public_url": _public_urls.get("cloudflared") or _public_urls.get("flaregui"),
             }
             yield f"data: {json.dumps(initial)}\n\n"
 
@@ -80,7 +90,10 @@ async def api_events(request: Request):
                 try:
                     payload = await asyncio.wait_for(q.get(), timeout=15)
                     if payload.get("type") == "state":
-                        payload["public_url"] = _public_url
+                        payload["public_urls"] = _public_urls
+                        payload["public_url"] = (
+                            _public_urls.get("cloudflared") or _public_urls.get("flaregui")
+                        )
                     yield f"data: {json.dumps(payload)}\n\n"
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
@@ -113,7 +126,6 @@ async def api_master(year: int, edition: str, language: str):
 
 @app.post("/api/start")
 async def api_start(req: Request):
-    """Dispara el pipeline dentro del proceso de Uvicorn (mismo STATE/SSE)."""
     if STATE.status == "RUNNING":
         raise HTTPException(409, "Ya hay un job en ejecución")
 
@@ -130,7 +142,6 @@ async def api_start(req: Request):
     if not workload:
         raise HTTPException(400, f"Workload desconocido: {workload_id}")
 
-    # Import diferido para evitar ejecutar main() al importar
     from main import run_job
 
     asyncio.create_task(run_job(
