@@ -73,4 +73,7 @@ jobs:
       - name: Run job
         shell: pwsh
         working-directory: SERVER
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
         run: python main.py
