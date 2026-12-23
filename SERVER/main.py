@@ -191,6 +191,26 @@ async def run_job(
         log.exception("Error en job")
 
 
+def _post_log(level: str, message: str) -> None:
+    """Envía un log al proceso de Uvicorn para que salga en la consola web."""
+    try:
+        requests.post(
+            f"{SERVER_URL}/api/_log",
+            json={"level": level, "message": message},
+            timeout=3,
+        )
+    except Exception:
+        pass
+
+
+def _post_urls(urls: dict) -> None:
+    """Envía las URLs públicas al proceso de Uvicorn."""
+    try:
+        requests.post(f"{SERVER_URL}/api/_set_urls", json=urls, timeout=5)
+    except Exception as e:
+        print(f"[VS] [WARN] No se pudieron enviar URLs al panel: {e}", flush=True)
+
+
 def esperar_servidor(server_process, timeout: int = 60) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -209,13 +229,7 @@ def esperar_servidor(server_process, timeout: int = 60) -> None:
 def main() -> None:
     print(f"[VS] Iniciando servidor web en puerto {PORT}...", flush=True)
 
-    # 1) Asegurar cloudflared.exe antes de todo
-    try:
-        asegurar_cloudflared()
-    except Exception as e:
-        print(f"[VS] [WARN] No se pudo preparar cloudflared.exe: {e}", flush=True)
-
-    # 2) Uvicorn en subproceso (0.0.0.0 para IPv4)
+    # 1) Uvicorn en subproceso
     server_process = subprocess.Popen(
         [
             sys.executable, "-u", "-m", "uvicorn",
@@ -227,23 +241,32 @@ def main() -> None:
     )
     esperar_servidor(server_process)
 
-    # 3) Levantar cloudflared.exe (127.0.0.1) + flaregui a la vez
+    # 2) Levantar cloudflared.exe (HTTP/2 a 127.0.0.1) + flaregui (IPv4 forzado)
+    _post_log("STEP", "Levantando túneles (cloudflared + flaregui)…")
     tuneles = iniciar_tuneles(PORT)
 
-    # 4) Registrar URLs en STATE/panel
-    import panel_server
-    panel_server.set_public_urls({
+    urls = {
         "cloudflared": tuneles.get("cloudflared", {}).get("url"),
         "flaregui": tuneles.get("flaregui", {}).get("url"),
-    })
+    }
+    _post_urls(urls)
 
-    cf_url = tuneles.get("cloudflared", {}).get("url")
-    fg_url = tuneles.get("flaregui", {}).get("url")
+    cf_url = urls["cloudflared"]
+    fg_url = urls["flaregui"]
 
     if cf_url:
-        STATE.log_info(f"🌐 Panel público (Cloudflared): {cf_url}")
+        _post_log("OK", f"🌐 Cloudflared: {cf_url}")
+    else:
+        _post_log("WARN", "⚠️ Cloudflared no devolvió URL (revisa la consola)")
     if fg_url:
-        STATE.log_info(f"🌐 Panel público (FlareGUI): {fg_url}")
+        _post_log("OK", f"🌐 FlareGUI: {fg_url}")
+    else:
+        _post_log("WARN", "⚠️ FlareGUI no devolvió URL")
+
+    print("\n========================================================", flush=True)
+    print(f"✅ PANEL (Cloudflared): {cf_url or 'SIN URL'}", flush=True)
+    print(f"✅ PANEL (FlareGUI):    {fg_url or 'SIN URL'}", flush=True)
+    print("========================================================\n", flush=True)
 
     try:
         while True:

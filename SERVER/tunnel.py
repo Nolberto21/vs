@@ -1,21 +1,16 @@
-"""tunnel.py — Descarga cloudflared.exe y levanta cloudflared + flaregui a la vez.
-
-cloudflared se ejecuta apuntando a http://127.0.0.1:{port} (IPv4 explícito)
-para evitar el 502 Bad Gateway causado por localhost -> ::1 (IPv6) en Windows.
-"""
+"""tunnel.py — cloudflared.exe (descarga directa + HTTP/2) y flaregui (IPv4 forzado)."""
 
 from __future__ import annotations
 
 import os
 import re
-import sys
 import time
 import logging
 import shutil
 import subprocess
 import threading
 from pathlib import Path
-from typing import Optional, Tuple, List, Dict
+from typing import Dict, Optional, Tuple
 
 import requests
 
@@ -25,46 +20,73 @@ _URL_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 
 _HERE = Path(__file__).resolve().parent
 CLOUDFLARED_EXE = _HERE / "cloudflared.exe"
-CLOUDFLARED_URL = (
-    "https://github.com/cloudflare/cloudflared/releases/latest/download/"
-    "cloudflared-windows-amd64.exe"
-)
-FLAREGUI_LOG = _HERE / "flaregui_output.log"
+CLOUDFLARED_URLS = [
+    "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe",
+    "https://github.com/cloudflare/cloudflared/releases/download/2024.12.2/cloudflared-windows-amd64.exe",
+]
 CLOUDFLARED_LOG = _HERE / "cloudflared_output.log"
+FLAREGUI_LOG = _HERE / "flaregui_output.log"
 
 
 def asegurar_cloudflared() -> Path:
-    """Descarga cloudflared.exe si no existe o está vacío."""
-    if CLOUDFLARED_EXE.exists() and CLOUDFLARED_EXE.stat().st_size > 1_000_000:
+    """Descarga cloudflared.exe si no existe o está incompleto y verifica que ejecute."""
+    if CLOUDFLARED_EXE.exists() and CLOUDFLARED_EXE.stat().st_size > 5_000_000:
         return CLOUDFLARED_EXE
 
-    print(f"[Cloudflared] Descargando {CLOUDFLARED_URL} ...", flush=True)
-    log.info(f"[Cloudflared] Descargando {CLOUDFLARED_URL}")
+    last_err = None
+    for url in CLOUDFLARED_URLS:
+        print(f"[Cloudflared] Descargando {url} ...", flush=True)
+        try:
+            tmp = CLOUDFLARED_EXE.with_suffix(".exe.part")
+            with requests.get(url, stream=True, timeout=(15, 300), allow_redirects=True) as r:
+                r.raise_for_status()
+                total = int(r.headers.get("Content-Length", 0))
+                done = 0
+                with open(tmp, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=256 * 1024):
+                        if not chunk:
+                            continue
+                        f.write(chunk)
+                        done += len(chunk)
+                        if total and done % (3 * 1024 * 1024) < 256 * 1024:
+                            print(f"[Cloudflared] {done*100//total}% ({done//1048576} MB)", flush=True)
+            os.replace(tmp, CLOUDFLARED_EXE)
+            print(f"[Cloudflared] [OK] Guardado ({CLOUDFLARED_EXE.stat().st_size} bytes)", flush=True)
+            # Verificar versión
+            v = subprocess.run([str(CLOUDFLARED_EXE), "--version"], capture_output=True, text=True, timeout=15)
+            print(f"[Cloudflared] {v.stdout.strip() or v.stderr.strip()}", flush=True)
+            return CLOUDFLARED_EXE
+        except Exception as e:
+            last_err = e
+            print(f"[Cloudflared] [WARN] Falló descarga: {e}", flush=True)
 
-    tmp = CLOUDFLARED_EXE.with_suffix(".exe.part")
-    with requests.get(CLOUDFLARED_URL, stream=True, timeout=120) as r:
-        r.raise_for_status()
-        total = int(r.headers.get("Content-Length", 0))
-        done = 0
-        with open(tmp, "wb") as f:
-            for chunk in r.iter_content(chunk_size=256 * 1024):
-                if not chunk:
-                    continue
-                f.write(chunk)
-                done += len(chunk)
-                if total and done % (5 * 1024 * 1024) < 256 * 1024:
-                    print(f"[Cloudflared] {done*100//total}% ({done//1048576} MB)", flush=True)
+    raise RuntimeError(f"No se pudo descargar cloudflared.exe: {last_err}")
 
-    os.replace(tmp, CLOUDFLARED_EXE)
-    print(f"[Cloudflared] [OK] Guardado en {CLOUDFLARED_EXE} "
-          f"({CLOUDFLARED_EXE.stat().st_size} bytes)", flush=True)
-    return CLOUDFLARED_EXE
+
+def _stream_log_to_console(path: Path, prefix: str, stop_evt: threading.Event) -> None:
+    """Lee un archivo de log en tiempo real y lo imprime en consola."""
+    def _run():
+        f = None
+        try:
+            f = open(path, "r", encoding="utf-8", errors="replace")
+            while not stop_evt.is_set():
+                line = f.readline()
+                if line:
+                    print(f"{prefix} {line.rstrip()}", flush=True)
+                else:
+                    time.sleep(0.3)
+        except Exception:
+            pass
+        finally:
+            if f:
+                f.close()
+    threading.Thread(target=_run, daemon=True).start()
 
 
 def _parse_url_from_file(path: Path) -> Optional[str]:
     try:
-        content = path.read_text(encoding="utf-8", errors="replace")
-        m = _URL_RE.search(content)
+        txt = path.read_text(encoding="utf-8", errors="replace")
+        m = _URL_RE.search(txt)
         if m:
             return m.group(0)
     except Exception:
@@ -72,20 +94,24 @@ def _parse_url_from_file(path: Path) -> Optional[str]:
     return None
 
 
-def _iniciar_cloudflared(port: int, timeout: int = 45) -> Tuple[Optional[subprocess.Popen], Optional[str]]:
-    """Lanza cloudflared apuntando a 127.0.0.1 (IPv4)."""
+def _iniciar_cloudflared(port: int, timeout: int = 60) -> Tuple[Optional[subprocess.Popen], Optional[str]]:
+    """Lanza cloudflared directo contra 127.0.0.1 (IPv4) forzando HTTP/2."""
     try:
         exe = asegurar_cloudflared()
     except Exception as e:
-        print(f"[Cloudflared] [ERROR] No se pudo descargar: {e}", flush=True)
+        print(f"[Cloudflared] [ERROR] {e}", flush=True)
         return None, None
 
     CLOUDFLARED_LOG.write_text("", encoding="utf-8")
     f_out = open(CLOUDFLARED_LOG, "a", encoding="utf-8")
+    stop_evt = threading.Event()
+    _stream_log_to_console(CLOUDFLARED_LOG, "[cloudflared]", stop_evt)
 
+    # --protocol http2 evita bloqueos de UDP/QUIC en VPN o firewalls
     cmd = [
         str(exe),
         "tunnel",
+        "--protocol", "http2",
         "--url", f"http://127.0.0.1:{port}",
         "--no-autoupdate",
         "--loglevel", "info",
@@ -103,13 +129,14 @@ def _iniciar_cloudflared(port: int, timeout: int = 45) -> Tuple[Optional[subproc
     except Exception as e:
         print(f"[Cloudflared] [ERROR] Popen falló: {e}", flush=True)
         f_out.close()
+        stop_evt.set()
         return None, None
 
     url = None
     for seg in range(timeout):
         time.sleep(1)
         if proc.poll() is not None:
-            print(f"[Cloudflared] [WARN] Proceso terminó en seg {seg}", flush=True)
+            print(f"[Cloudflared] [WARN] Terminó en seg {seg} con código {proc.returncode}", flush=True)
             break
         url = _parse_url_from_file(CLOUDFLARED_LOG)
         if url:
@@ -119,44 +146,48 @@ def _iniciar_cloudflared(port: int, timeout: int = 45) -> Tuple[Optional[subproc
         print(f"[Cloudflared] [OK] URL detectada: {url}", flush=True)
         return proc, url
 
-    try:
-        lines = CLOUDFLARED_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
-        print("[Cloudflared] Últimas líneas del log:", flush=True)
-        for line in lines[-10:]:
-            print("  ", line, flush=True)
-    except Exception:
-        pass
+    print("[Cloudflared] [WARN] No se detectó URL (ver log arriba)", flush=True)
     return proc, None
 
 
 def _iniciar_flaregui(port: int, timeout: int = 45) -> Tuple[Optional[subprocess.Popen], Optional[str]]:
-    """Lanza flaregui como segundo túnel (por si se necesita)."""
-    npx = shutil.which("npx") or ("npx.cmd" if os.name == "nt" else "npx")
-    cmd = f'"{npx}" -y flaregui --port {port}' if " " in npx else f"{npx} -y flaregui --port {port}"
+    """Lanza flaregui con Node forzado a IPv4 para evitar 502 por localhost -> ::1."""
+    npx = shutil.which("npx") or shutil.which("npx.cmd") or "npx.cmd"
+    cmd_str = f'"{npx}" -y flaregui --port {port}' if " " in npx else f"{npx} -y flaregui --port {port}"
+
+    env = os.environ.copy()
+    # Clave: Node resuelve localhost como 127.0.0.1 (IPv4) en vez de ::1
+    existing = env.get("NODE_OPTIONS", "")
+    if "ipv4first" not in existing:
+        env["NODE_OPTIONS"] = (existing + " --dns-result-order=ipv4first").strip()
 
     FLAREGUI_LOG.write_text("", encoding="utf-8")
     f_out = open(FLAREGUI_LOG, "a", encoding="utf-8")
+    stop_evt = threading.Event()
+    _stream_log_to_console(FLAREGUI_LOG, "[flaregui]", stop_evt)
 
-    print(f"[FlareGUI] Ejecutando: {cmd}", flush=True)
+    print(f"[FlareGUI] Ejecutando: {cmd_str} (IPv4 forzado)", flush=True)
     try:
         proc = subprocess.Popen(
-            cmd,
+            cmd_str,
             shell=True,
             stdout=f_out,
             stderr=subprocess.STDOUT,
             text=True,
             cwd=str(_HERE),
+            env=env,
         )
     except Exception as e:
         print(f"[FlareGUI] [ERROR] Popen falló: {e}", flush=True)
         f_out.close()
+        stop_evt.set()
         return None, None
 
     url = None
     for seg in range(timeout):
         time.sleep(1)
         if proc.poll() is not None:
-            print(f"[FlareGUI] [WARN] Proceso terminó en seg {seg}", flush=True)
+            print(f"[FlareGUI] [WARN] Terminó en seg {seg}", flush=True)
             break
         url = _parse_url_from_file(FLAREGUI_LOG)
         if url:
@@ -170,40 +201,22 @@ def _iniciar_flaregui(port: int, timeout: int = 45) -> Tuple[Optional[subprocess
 
 
 def iniciar_tuneles(port: int) -> Dict[str, dict]:
-    """Levanta cloudflared.exe y flaregui en paralelo.
-
-    Devuelve:
-      {
-        "cloudflared": {"proc": Popen, "url": str|None},
-        "flaregui":    {"proc": Popen, "url": str|None},
-      }
-    """
+    """Levanta cloudflared.exe y flaregui a la vez y muestra ambas URLs."""
     print(f"\n=== Levantando túneles para http://127.0.0.1:{port} ===", flush=True)
-    result: Dict[str, dict] = {}
 
-    # 1) cloudflared directo a 127.0.0.1 (IPv4) -> método principal
     proc_cf, url_cf = _iniciar_cloudflared(port)
-    result["cloudflared"] = {"proc": proc_cf, "url": url_cf}
-
-    # 2) flaregui en paralelo (respaldo)
     proc_fg, url_fg = _iniciar_flaregui(port)
-    result["flaregui"] = {"proc": proc_fg, "url": url_fg}
 
     print("\n================ URLs PÚBLICAS ================", flush=True)
-    if url_cf:
-        print(f"🌐 Cloudflared (recomendada): {url_cf}", flush=True)
-    else:
-        print("⚠️ Cloudflared: sin URL", flush=True)
-    if url_fg:
-        print(f"🌐 FlareGUI:                  {url_fg}", flush=True)
-    else:
-        print("⚠️ FlareGUI: sin URL", flush=True)
+    print(f"🌐 Cloudflared: {url_cf or 'SIN URL'}", flush=True)
+    print(f"🌐 FlareGUI:    {url_fg or 'SIN URL'}", flush=True)
     print("===============================================\n", flush=True)
 
-    return result
+    return {
+        "cloudflared": {"proc": proc_cf, "url": url_cf},
+        "flaregui": {"proc": proc_fg, "url": url_fg},
+    }
 
 
-# Compatibilidad con versiones anteriores que llamaban a iniciar_flaregui(port)
 def iniciar_flaregui(port: int = 3000, max_intentos: int = 1, timeout_por_intento: int = 45):
-    proc, url = _iniciar_flaregui(port, timeout_por_intento)
-    return proc, url
+    return _iniciar_flaregui(port, timeout_por_intento)

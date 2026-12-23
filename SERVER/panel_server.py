@@ -103,6 +103,24 @@ async def api_events(request: Request):
     return StreamingResponse(gen(), media_type="text/event-stream")
 
 
+# ─── Endpoints internos para que main.py (padre) actualice al subproceso ───
+
+@app.post("/api/_set_urls")
+async def _api_set_urls(req: Request):
+    body = await req.json()
+    set_public_urls(body)
+    return JSONResponse({"ok": True})
+
+
+@app.post("/api/_log")
+async def _api_log(req: Request):
+    body = await req.json()
+    level = str(body.get("level", "INFO")).upper()
+    message = str(body.get("message", ""))
+    STATE.log(level, message)
+    return JSONResponse({"ok": True})
+
+
 @app.get("/api/workloads")
 async def api_workloads():
     return JSONResponse({
