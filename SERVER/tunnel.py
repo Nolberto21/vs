@@ -14,7 +14,7 @@ _URL_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 LOG_FILE = Path(__file__).resolve().parent / "flaregui_output.log"
 
 
-def iniciar_flaregui(port: int, max_intentos: int = 3,
+def iniciar_flaregui(port: int = 3000, max_intentos: int = 3,
                      timeout_por_intento: int = 60):
     """Arranca `npx -y flaregui --port {port}` y devuelve (process, url)."""
     for intento in range(1, max_intentos + 1):
