@@ -53,25 +53,27 @@ function connectSSE() {
   evSource.onerror = () => setTimeout(connectSSE, 3000);
 }
 
-function _bindUrlBadge(el, url, label) {
-  if (!el) return;
-  if (!url) { el.textContent = `${label}: –`; el.removeAttribute("href"); return; }
-  const short = url.replace(/^https?:\/\//, "");
-  el.textContent = `${label}: ${short.slice(0, 26)}${short.length > 26 ? "…" : ""}`;
-  el.href = url; el.title = `${url} (click para copiar)`;
-  el.onclick = (e) => {
-    e.preventDefault();
-    navigator.clipboard.writeText(url).then(() => {
-      el.textContent = "✅ copiado";
-      setTimeout(() => _bindUrlBadge(el, url, label), 1200);
-    }).catch(() => window.open(url, "_blank"));
-  };
-}
-
 function updateState(s, publicUrl) {
-  const urls = s.public_urls || {};
-  _bindUrlBadge($("#public-url-cf"), urls.cloudflared, "CF");
-  _bindUrlBadge($("#public-url-fg"), urls.flaregui, "FG");
+  const url = (s.public_urls && s.public_urls.cloudflared) || publicUrl;
+  const b = $("#public-url");
+  if (b) {
+    if (url) {
+      const short = url.replace(/^https?:\/\//, "");
+      b.textContent = `🌐 ${short}`;
+      b.href = url;
+      b.title = `${url} (click para copiar)`;
+      b.onclick = (e) => {
+        e.preventDefault();
+        navigator.clipboard.writeText(url).then(() => {
+          b.textContent = "✅ copiado";
+          setTimeout(() => updateState(s, publicUrl), 1200);
+        }).catch(() => window.open(url, "_blank"));
+      };
+    } else {
+      b.textContent = "🌐 –";
+      b.removeAttribute("href");
+    }
+  }
 
   const badge = $("#status-badge");
   badge.textContent = s.status || "IDLE";

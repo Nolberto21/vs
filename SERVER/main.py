@@ -1,4 +1,4 @@
-"""main.py — Lanzador (uvicorn subproceso + cloudflared + flaregui) + run_job()."""
+"""main.py — Lanzador (uvicorn subproceso + cloudflared) + run_job()."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from master_json import (
     load_master, save_master, merge_workload,
     workload_key_prefix, base_url_for,
 )
-from tunnel import iniciar_tuneles
+from tunnel import iniciar_cloudflared
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 log = logging.getLogger("main")
@@ -180,33 +180,16 @@ def main() -> None:
     )
     esperar_servidor(server_process)
 
-        _post_log("STEP", "Levantando túneles (cloudflared + flaregui)…")
-    tuneles = iniciar_tuneles(PORT)
-    urls = {
-        "cloudflared": tuneles["cloudflared"]["url"],
-        "flaregui": tuneles["flaregui"]["url"],
-    }
+    _post_log("STEP", "Levantando túnel cloudflared…")
+    proc_cf, url_cf = iniciar_cloudflared(PORT)
+
+    urls = {"cloudflared": url_cf}
     _post_urls(urls)
 
-    if urls["cloudflared"]:
-        _post_log("OK", f"🌐 Cloudflared: {urls['cloudflared']}")
-        if os.environ.get("GITHUB_ACTIONS") == "true":
-            print(f"::notice title=PANEL Cloudflared::{urls['cloudflared']}", flush=True)
+    if url_cf:
+        _post_log("OK", f"🌐 Panel público: {url_cf}")
     else:
         _post_log("WARN", "⚠️ Cloudflared sin URL")
-
-    if urls["flaregui"]:
-        _post_log("OK", f"🌐 FlareGUI: {urls['flaregui']}")
-        if os.environ.get("GITHUB_ACTIONS") == "true":
-            print(f"::notice title=PANEL FlareGUI::{urls['flaregui']}", flush=True)
-    else:
-        _post_log("WARN", "⚠️ FlareGUI sin URL")
-
-    print("\n############################################################", flush=True)
-    print("#  PANEL WEB - COPIA UNA DE ESTAS URLs:", flush=True)
-    print(f"#  Cloudflared -> {urls['cloudflared'] or '(no disponible)'}", flush=True)
-    print(f"#  FlareGUI    -> {urls['flaregui'] or '(no disponible)'}", flush=True)
-    print("############################################################\n", flush=True)
 
     try:
         while True:

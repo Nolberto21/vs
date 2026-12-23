@@ -1,4 +1,4 @@
-"""panel_server.py — FastAPI + SSE + puente IPv6 [::1]:3000 -> 127.0.0.1:3000."""
+"""panel_server.py — FastAPI + SSE para el panel de control."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import shutil
-import socket
 from pathlib import Path
 from typing import Optional, Dict
 
@@ -17,7 +16,7 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 
-from config import LAYOUT_DIR, PANEL_PORT
+from config import LAYOUT_DIR
 from state import STATE
 from workloads import WORKLOADS, LANGUAGES, EDITIONS, YEARS, WORKLOAD_BY_ID
 from todus_helper import ToDusHelper
@@ -30,7 +29,7 @@ app = FastAPI(title="VS Offline Uploader Panel")
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
 
-_public_urls: Dict[str, Optional[str]] = {"cloudflared": None, "flaregui": None}
+_public_urls: Dict[str, Optional[str]] = {"cloudflared": None}
 
 
 def set_public_urls(urls: Dict[str, Optional[str]]) -> None:
@@ -38,50 +37,9 @@ def set_public_urls(urls: Dict[str, Optional[str]]) -> None:
     STATE.set_public_urls(_public_urls)
 
 
-async def _start_ipv6_bridge(target_port: int) -> None:
-    """Escucha en [::1]:target_port y reenvía a 127.0.0.1:target_port."""
-    async def handle(reader, writer):
-        try:
-            r2, w2 = await asyncio.open_connection("127.0.0.1", target_port)
-        except Exception:
-            writer.close()
-            return
-
-        async def pipe(r, w):
-            try:
-                while True:
-                    data = await r.read(65536)
-                    if not data:
-                        break
-                    w.write(data)
-                    await w.drain()
-            except Exception:
-                pass
-            finally:
-                try:
-                    w.close()
-                except Exception:
-                    pass
-
-        await asyncio.gather(pipe(reader, w2), pipe(r2, writer))
-
-    try:
-        sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
-        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("::1", target_port))
-        sock.listen(128)
-        sock.setblocking(False)
-        await asyncio.start_server(handle, sock=sock)
-        log.info(f"[ipv6-bridge] [::1]:{target_port} -> 127.0.0.1:{target_port}")
-    except Exception as e:
-        log.warning(f"[ipv6-bridge] No se pudo abrir [::1]:{target_port}: {e}")
-
-
 @app.on_event("startup")
 async def _startup():
     STATE.set_loop(asyncio.get_running_loop())
-    await _start_ipv6_bridge(PANEL_PORT)
 
 
 @app.get("/ping")
@@ -99,7 +57,7 @@ async def api_state():
     return JSONResponse({
         **STATE.snapshot(),
         "public_urls": _public_urls,
-        "public_url": _public_urls.get("cloudflared") or _public_urls.get("flaregui"),
+        "public_url": _public_urls.get("cloudflared"),
     })
 
 

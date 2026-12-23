@@ -1,4 +1,4 @@
-"""tunnel.py — cloudflared.exe + flaregui con URLs resaltadas para GitHub Actions."""
+"""tunnel.py — Solo cloudflared.exe directo a 127.0.0.1 con URL visible en Action."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import threading
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Optional, Tuple
 
 import requests
 
@@ -20,40 +20,34 @@ _URL_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 _HERE = Path(__file__).resolve().parent
 CLOUDFLARED_EXE = _HERE / "cloudflared.exe"
 CLOUDFLARED_LOG = _HERE / "cloudflared_output.log"
-FLAREGUI_LOG = _HERE / "flaregui_output.log"
-
 CLOUDFLARED_URL = (
     "https://github.com/cloudflare/cloudflared/releases/latest/download/"
     "cloudflared-windows-amd64.exe"
 )
 
 
-def _gh_notice(msg: str) -> None:
-    """Imprime como ::notice:: si estamos en GitHub Actions, si no, print normal."""
+def _notice(msg: str) -> None:
     if os.environ.get("GITHUB_ACTIONS") == "true":
         print(f"::notice title=VS-Panel::{msg}", flush=True)
     print(msg, flush=True)
 
 
-def _gh_error(msg: str) -> None:
+def _error(msg: str) -> None:
     if os.environ.get("GITHUB_ACTIONS") == "true":
         print(f"::error title=VS-Panel::{msg}", flush=True)
     print(msg, flush=True)
 
 
 def asegurar_cloudflared() -> Path:
-    """Usa cloudflared del PATH del runner si existe; si no, lo descarga."""
-    # 1) cloudflared preinstalado en windows-latest
+    """Usa cloudflared del PATH si existe; si no, lo descarga a SERVER/cloudflared.exe."""
     in_path = shutil.which("cloudflared")
     if in_path:
         print(f"[Cloudflared] Usando binario en PATH: {in_path}", flush=True)
         return Path(in_path)
 
-    # 2) caché local
     if CLOUDFLARED_EXE.exists() and CLOUDFLARED_EXE.stat().st_size > 5_000_000:
         return CLOUDFLARED_EXE
 
-    # 3) descarga directa
     print(f"[Cloudflared] Descargando {CLOUDFLARED_URL} ...", flush=True)
     tmp = CLOUDFLARED_EXE.with_suffix(".exe.part")
     with requests.get(CLOUDFLARED_URL, stream=True, timeout=(15, 300), allow_redirects=True) as r:
@@ -73,19 +67,18 @@ def asegurar_cloudflared() -> Path:
     return CLOUDFLARED_EXE
 
 
-def _stream_log(path: Path, prefix: str) -> None:
+def _stream_log(path: Path) -> None:
     def _run():
         try:
             with open(path, "r", encoding="utf-8", errors="replace") as f:
                 while True:
                     line = f.readline()
                     if line:
-                        print(f"{prefix} {line.rstrip()}", flush=True)
+                        print(f"[cloudflared] {line.rstrip()}", flush=True)
                     else:
                         time.sleep(0.25)
         except Exception:
             pass
-
     threading.Thread(target=_run, daemon=True).start()
 
 
@@ -97,16 +90,17 @@ def _parse_url(path: Path) -> Optional[str]:
         return None
 
 
-def _iniciar_cloudflared(port: int, timeout: int = 60):
+def iniciar_cloudflared(port: int, timeout: int = 60) -> Tuple[Optional[subprocess.Popen], Optional[str]]:
+    """Lanza cloudflared apuntando a http://127.0.0.1:{port} (IPv4)."""
     try:
         exe = asegurar_cloudflared()
     except Exception as e:
-        _gh_error(f"Cloudflared no disponible: {e}")
+        _error(f"Cloudflared no disponible: {e}")
         return None, None
 
     CLOUDFLARED_LOG.write_text("", encoding="utf-8")
     f_out = open(CLOUDFLARED_LOG, "a", encoding="utf-8")
-    _stream_log(CLOUDFLARED_LOG, "[cloudflared]")
+    _stream_log(CLOUDFLARED_LOG)
 
     cmd = [
         str(exe), "tunnel",
@@ -115,6 +109,7 @@ def _iniciar_cloudflared(port: int, timeout: int = 60):
         "--loglevel", "info",
     ]
     print(f"[Cloudflared] {' '.join(cmd)}", flush=True)
+
     proc = subprocess.Popen(
         cmd, stdout=f_out, stderr=subprocess.STDOUT, text=True, cwd=str(_HERE),
     )
@@ -128,61 +123,18 @@ def _iniciar_cloudflared(port: int, timeout: int = 60):
         url = _parse_url(CLOUDFLARED_LOG)
         if url:
             break
-    if url:
-        _gh_notice(f"Cloudflared URL -> {url}")
-    else:
-        print("[Cloudflared] [WARN] Sin URL", flush=True)
+
+    if not url:
+        _error("Cloudflared no devolvió URL")
+        return proc, None
+
+    # Bloque visible y resaltado en GitHub Actions
+    print("\n============================================================", flush=True)
+    print("  🌐 URL PÚBLICA DEL PANEL (cópiala de aquí):", flush=True)
+    print(f"  {url}", flush=True)
+    print("============================================================\n", flush=True)
+
+    # Anotación resaltada arriba en la pestaña Actions
+    _notice(f"PANEL URL -> {url}")
+
     return proc, url
-
-
-def _iniciar_flaregui(port: int, timeout: int = 45):
-    npx = shutil.which("npx") or shutil.which("npx.cmd") or "npx.cmd"
-    cmd = f'"{npx}" -y flaregui --port {port}' if " " in npx else f"{npx} -y flaregui --port {port}"
-
-    FLAREGUI_LOG.write_text("", encoding="utf-8")
-    f_out = open(FLAREGUI_LOG, "a", encoding="utf-8")
-    _stream_log(FLAREGUI_LOG, "[flaregui]")
-
-    print(f"[FlareGUI] {cmd}", flush=True)
-    proc = subprocess.Popen(
-        cmd, shell=True, stdout=f_out, stderr=subprocess.STDOUT,
-        text=True, cwd=str(_HERE),
-    )
-
-    url = None
-    for seg in range(timeout):
-        time.sleep(1)
-        if proc.poll() is not None:
-            print(f"[FlareGUI] Terminó en seg {seg}", flush=True)
-            break
-        url = _parse_url(FLAREGUI_LOG)
-        if url:
-            break
-    if url:
-        _gh_notice(f"FlareGUI URL -> {url}")
-    else:
-        print("[FlareGUI] [WARN] Sin URL", flush=True)
-    return proc, url
-
-
-def iniciar_tuneles(port: int) -> Dict[str, dict]:
-    """Levanta cloudflared.exe + flaregui y resalta las URLs para GitHub Actions."""
-    print(f"\n=== Levantando túneles para 127.0.0.1:{port} ===", flush=True)
-
-    proc_cf, url_cf = _iniciar_cloudflared(port)
-    proc_fg, url_fg = _iniciar_flaregui(port)
-
-    print("\n############################################################", flush=True)
-    print("#  PANEL WEB - COPIA UNA DE ESTAS URLs:", flush=True)
-    print(f"#  Cloudflared -> {url_cf or '(no disponible)'}", flush=True)
-    print(f"#  FlareGUI    -> {url_fg or '(no disponible)'}", flush=True)
-    print("############################################################\n", flush=True)
-
-    return {
-        "cloudflared": {"proc": proc_cf, "url": url_cf},
-        "flaregui": {"proc": proc_fg, "url": url_fg},
-    }
-
-
-def iniciar_flaregui(port: int = 3000, max_intentos: int = 1, timeout_por_intento: int = 45):
-    return _iniciar_flaregui(port, timeout_por_intento)
