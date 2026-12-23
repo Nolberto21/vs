@@ -128,11 +128,16 @@ def iniciar_cloudflared(port: int, timeout: int = 60) -> Tuple[Optional[subproce
         _error("Cloudflared no devolvió URL")
         return proc, None
 
-    # Bloque visible y resaltado en GitHub Actions
+        # Bloque visible en ASCII puro (seguro en cp1252 / GitHub Actions)
     print("\n============================================================", flush=True)
-    print("  🌐 URL PÚBLICA DEL PANEL (cópiala de aquí):", flush=True)
+    print("  PANEL URL (copia esta linea):", flush=True)
     print(f"  {url}", flush=True)
     print("============================================================\n", flush=True)
+
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::notice title=VS-Panel::PANEL URL -> {url}", flush=True)
+
+    return proc, url
 
     # Anotación resaltada arriba en la pestaña Actions
     _notice(f"PANEL URL -> {url}")

@@ -187,9 +187,9 @@ def main() -> None:
     _post_urls(urls)
 
     if url_cf:
-        _post_log("OK", f"🌐 Panel público: {url_cf}")
+        _post_log("OK", f"Panel publico: {url_cf}")
     else:
-        _post_log("WARN", "⚠️ Cloudflared sin URL")
+        _post_log("WARN", "Cloudflared sin URL")
 
     try:
         while True:
@@ -199,6 +199,11 @@ def main() -> None:
                 break
     except KeyboardInterrupt:
         print("[VS] Saliendo...", flush=True)
+	
+	print("\n============================================================", flush=True)
+    print("  PANEL URL (copia esta linea):", flush=True)
+    print(f"  {url_cf or '(no disponible)'}", flush=True)
+    print("============================================================\n", flush=True)
 
 
 if __name__ == "__main__":
